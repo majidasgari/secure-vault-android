@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -99,6 +100,7 @@ fun AppRoot(viewModel: VaultViewModel) {
                                         is Route.Folder -> if (current.path.isEmpty()) "گنجینه" else VaultPaths.nameOf(current.path)
                                         is Route.Note -> VaultPaths.titleOf(current.path)
                                         Route.Search -> "جست‌وجوی لفظی"
+                                        Route.Learning -> "یادگیری"
                                     },
                                     maxLines = 1,
                                 )
@@ -114,6 +116,9 @@ fun AppRoot(viewModel: VaultViewModel) {
                             actions = {
                                 IconButton(onClick = { viewModel.openSearch() }) {
                                     Icon(Icons.Filled.Search, contentDescription = "جست‌وجو")
+                                }
+                                IconButton(onClick = { viewModel.openLearning() }) {
+                                    Icon(Icons.Filled.School, contentDescription = "یادگیری")
                                 }
                                 IconButton(onClick = { showSettings = true }) {
                                     Icon(Icons.Filled.Settings, contentDescription = "تنظیمات")
@@ -212,6 +217,15 @@ fun AppRoot(viewModel: VaultViewModel) {
                                         )
                                     }
                                 }
+
+                                Route.Learning -> LearningScreen(
+                                    view = remember(state.info?.lastSyncAt) {
+                                        viewModel.repository.learningCards()
+                                    },
+                                    onOpen = { row -> viewModel.openNote(row.path) },
+                                    onSync = viewModel::sync,
+                                    busy = state.busy,
+                                )
 
                                 Route.Search -> SearchScreen(
                                     results = search,

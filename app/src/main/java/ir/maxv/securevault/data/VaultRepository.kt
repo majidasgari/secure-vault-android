@@ -498,6 +498,10 @@ class VaultRepository(private val context: Context) {
 
     fun row(path: String): VaultRow? = activeSession()?.index?.row(path)
 
+    /** The learning cycle as the metadata describes it, split into due and ahead. */
+    fun learningCards(now: Long = System.currentTimeMillis()): LearningView =
+        activeSession()?.index?.learningCards(now) ?: LearningView(emptyList(), emptyList())
+
     fun readNote(row: VaultRow): NoteContent = activeSession()?.note(row)
         ?: throw IllegalStateException("vault_locked")
 
@@ -532,9 +536,13 @@ class VaultRepository(private val context: Context) {
         ok
     }
 
-    suspend fun search(query: String, titlesOnly: Boolean = false): SearchOutcome? = withContext(Dispatchers.Default) {
+    suspend fun search(
+        query: String,
+        titlesOnly: Boolean = false,
+        secretsOnly: Boolean = false,
+    ): SearchOutcome? = withContext(Dispatchers.Default) {
         val active = activeSession() ?: return@withContext null
-        active.search(query, titlesOnly) { done, total ->
+        active.search(query, titlesOnly, secretsOnly) { done, total ->
             setProgress(SyncProgress("جست‌وجو", done, total))
         }.also {
             setProgress(null)

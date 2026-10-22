@@ -21,6 +21,7 @@ sealed class Route {
     data class Folder(val path: String) : Route()
     data class Note(val path: String, val highlight: String? = null) : Route()
     data object Search : Route()
+    data object Learning : Route()
 }
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -222,6 +223,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _routes.value = Route.Search
     }
 
+    /** The learning cycle. Reading is not recorded here: the phone is read-only by design. */
+    fun openLearning() {
+        _routes.value = Route.Learning
+    }
+
     fun openNote(path: String, highlight: String? = null) {
         val row = repository.row(path)
         if (row == null) {
@@ -269,6 +275,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _routes.value = when (current) {
             is Route.Note -> Route.Folder(ir.maxv.securevault.core.VaultPaths.parentOf(current.path))
             is Route.Search -> Route.Folder("")
+            is Route.Learning -> Route.Folder("")
             is Route.Folder -> if (current.path.isEmpty()) current else Route.Folder(
                 ir.maxv.securevault.core.VaultPaths.parentOf(current.path)
             )
@@ -317,13 +324,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ── search ────────────────────────────────────────────────────────────────────
-    fun runSearch(query: String, titlesOnly: Boolean) = viewModelScope.launch {
+    fun runSearch(query: String, titlesOnly: Boolean, secretsOnly: Boolean = false) = viewModelScope.launch {
         if (query.isBlank()) {
             _search.value = null
             return@launch
         }
         _searching.value = true
-        _search.value = repository.search(query, titlesOnly)
+        _search.value = repository.search(query, titlesOnly, secretsOnly)
         _searching.value = false
     }
 

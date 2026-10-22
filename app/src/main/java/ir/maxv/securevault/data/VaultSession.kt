@@ -99,7 +99,7 @@ class VaultSession(
 
         val base = VaultIndex.load(metaDb!!)
         val (folderNotes, fileNotes) = VaultIndex.loadNotes(storeDb!!)
-        index = VaultIndex(base.rows, base.tags, folderNotes, fileNotes)
+        index = VaultIndex(base.rows, base.tags, folderNotes, fileNotes, base.learning)
         return index
     }
 
@@ -226,10 +226,14 @@ class VaultSession(
     fun search(
         query: String,
         titlesOnly: Boolean = false,
+        secretsOnly: Boolean = false,
         onProgress: ((Int, Int) -> Unit)? = null,
     ): SearchOutcome {
         val started = System.currentTimeMillis()
-        val candidates = index.rows.filter { !it.isDir }
+        // "Credential files only": the vault's `secretfile` level — the rows behind /رمزها.
+        val candidates = index.rows.filter {
+            !it.isDir && (!secretsOnly || it.sensitivity == "secretfile")
+        }
         val results = ArrayList<SearchResult>()
         var scanned = 0
         var missing = 0

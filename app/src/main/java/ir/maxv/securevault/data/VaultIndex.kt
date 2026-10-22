@@ -3,6 +3,8 @@ package ir.maxv.securevault.data
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import ir.maxv.securevault.core.Labels
+import ir.maxv.securevault.core.Learning
+import ir.maxv.securevault.core.LearningState
 import ir.maxv.securevault.core.VaultPaths
 import ir.maxv.securevault.core.VaultSql
 import java.io.File
@@ -32,6 +34,18 @@ data class VaultRow(
 /** A folder's or file's note (stored inside the encrypted `secure.store`). */
 typealias NoteMap = Map<String, String>
 
+/** One note in the learning cycle, with the row it belongs to. */
+data class LearningCard(val row: VaultRow, val state: LearningState) {
+    val stage: Int get() = state.stage
+    val due: Long get() = state.due
+}
+
+/** The split the learning screen shows: what is due now, and what is still ahead. */
+data class LearningView(val due: List<LearningCard>, val ahead: List<LearningCard>) {
+    val dueCount: Int get() = due.size
+    val total: Int get() = due.size + ahead.size
+}
+
 /**
  * The plaintext metadata index (`meta.sqlite`) plus the notes out of the decrypted content
  * store, held in memory.
@@ -45,6 +59,8 @@ class VaultIndex(
     val tags: Map<Long, List<String>>,
     val folderNotes: NoteMap,
     val fileNotes: Map<Long, String>,
+    /** `meta.sqlite.learning` by file id; empty on a mirror pushed before the cycle existed. */
+    val learning: Map<Long, LearningState> = emptyMap(),
 ) {
 
     private val byPath: Map<String, VaultRow> = rows.associateBy { it.path }
@@ -91,6 +107,23 @@ class VaultIndex(
         val dirs = list.filter { it.isDir }.sortedWith(comparator)
         val files = list.filter { !it.isDir }.sortedWith(comparator)
         return dirs + files
+    }
+
+    /**
+     * The learning cycle split into what is due now and what is still ahead.
+     *
+     * A learning row whose note is missing from the mirror is skipped rather than shown as a blank
+     * line — the metadata and the rows come from the same file, so that only happens mid-download.
+     */
+    fun learningCards(now: Long = System.currentTimeMillis()): LearningView {
+        val cards = learning.mapNotNull { (id, state) ->
+            val row = byId[id] ?: return@mapNotNull null
+            if (row.isDir) null else LearningCard(row, state)
+        }
+        return LearningView(
+            due = cards.filter { Learning.isDue(it.due, now) }.sortedBy { it.due },
+            ahead = cards.filter { it.due > now }.sortedBy { it.due },
+        )
     }
 
     fun folderCount(folder: String): Int = children(folder).count { it.isDir }
@@ -147,7 +180,17 @@ class VaultIndex(
             } catch (e: Exception) {
                 // tags are optional metadata
             }
-            return VaultIndex(rows, tags, emptyMap(), emptyMap())
+            val learning = HashMap<Long, LearningState>()
+            try {
+                db.rawQuery("SELECT file_id, stage, due FROM learning", null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        learning[cursor.getLong(0)] = LearningState(cursor.getInt(1), cursor.getLong(2))
+                    }
+                }
+            } catch (e: Exception) {
+                // The mirror was pushed before the learning cycle existed: nothing is scheduled.
+            }
+            return VaultIndex(rows, tags, emptyMap(), emptyMap(), learning)
         }
 
         /** Notes live in the decrypted content store (`secure.store`). */

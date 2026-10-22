@@ -52,6 +52,12 @@ of the same one, and its test fixtures are built with the desktop implementation
   value is unformatted, and the clipboard entry is flagged sensitive so the system's own preview does not show
   the password on screen. A manually pasted backup code (a fixed number) is shown without a countdown, and
   `otpauth://hotp` (which needs a counter and is not stored) is not supported.
+* **Learning cycle:** the «یادگیری» screen (the school icon in the top bar) lists the notes the
+  desktop put into its spaced-repetition cycle: what is due today (and how many days late it is) and
+  what is ahead, each with its stage and due date. Tapping a card opens the note itself. A review is
+  **not** recorded here — this client only pulls the vault — so the screen says so and «خوندم» is
+  pressed on the desktop; «همگام‌سازی» fetches the cards the desktop added. The schedule comes from
+  the `learning` table in `meta.sqlite`, and an older mirror without it simply has no cards.
 * **Confidentiality policy:** `secret`/`secretfile` entries are shown as raw text only after an explicit
   confirmation, and their **text** never appears in text search (in step with the desktop's
   `docs/SECURITY.md`). Only the *name* of these files is searchable, because names are already plaintext in

@@ -64,12 +64,13 @@ fun SearchScreen(
     searching: Boolean,
     progress: SyncProgress?,
     missingNotes: Int,
-    onSearch: (String, Boolean) -> Unit,
+    onSearch: (String, Boolean, Boolean) -> Unit,
     onOpen: (SearchResult) -> Unit,
     onDownloadAll: () -> Unit,
 ) {
     var query by remember { mutableStateOf(results?.query ?: "") }
     var titlesOnly by remember { mutableStateOf(false) }
+    var secretsOnly by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -80,7 +81,7 @@ fun SearchScreen(
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch(query, titlesOnly) }),
+                keyboardActions = KeyboardActions(onSearch = { onSearch(query, titlesOnly, secretsOnly) }),
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -89,7 +90,15 @@ fun SearchScreen(
                     onClick = { titlesOnly = !titlesOnly },
                     label = { Text("فقط عنوان‌ها") },
                 )
-                Button(onClick = { onSearch(query, titlesOnly) }, enabled = query.isNotBlank()) {
+                FilterChip(
+                    selected = secretsOnly,
+                    onClick = {
+                        secretsOnly = !secretsOnly
+                        onSearch(query, titlesOnly, secretsOnly)
+                    },
+                    label = { Text("فقط فایل‌های رمز") },
+                )
+                Button(onClick = { onSearch(query, titlesOnly, secretsOnly) }, enabled = query.isNotBlank()) {
                     Text("جست‌وجو")
                 }
             }
