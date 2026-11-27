@@ -4,6 +4,8 @@ import ir.maxv.securevault.core.S3Client
 import ir.maxv.securevault.core.S3Config
 import ir.maxv.securevault.core.SyncPlanner
 import ir.maxv.securevault.core.VaultPaths
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -69,5 +71,34 @@ class S3LiveTest {
             "a relative key resolved against the bucket root",
             client.get(VaultPaths.META_FILE),
         )
+    }
+
+    /**
+     * The uploading half, against the real provider. Opt in with `SVA_S3_WRITE=1`, because it writes
+     * and deletes an object under `_probe/` in the vault prefix.
+     */
+    @Test
+    fun `a put round-trips and a second conditional put is refused`() {
+        val config = configOrSkip()
+        assumeTrue("set SVA_S3_WRITE=1 to exercise uploads", System.getenv("SVA_S3_WRITE") == "1")
+        val client = S3Client(config)
+        val key = VaultPaths.objectKey(
+            config.normalizedPrefix(),
+            "_probe/put-" + System.currentTimeMillis() + ".bin",
+        )
+        val body = "سلام s3".toByteArray(Charsets.UTF_8)
+        try {
+            assertTrue("the first put was refused", client.put(key, body, "application/octet-stream"))
+            assertArrayEquals("the object came back different", body, client.get(key))
+            // Immutable objects are written once: a repeat must be rejected by the provider, not overwrite.
+            assertFalse(
+                "a conditional put overwrote an existing object",
+                client.put(key, "other".toByteArray(), ifNoneMatch = true),
+            )
+            assertArrayEquals("the object changed", body, client.get(key))
+        } finally {
+            client.delete(key)
+        }
+        assertNull("the probe object is still there", client.get(key))
     }
 }

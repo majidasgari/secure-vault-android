@@ -5,6 +5,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import javax.crypto.Cipher
+import ir.maxv.securevault.core.tr
 
 /** The three ways a fingerprint prompt can end. */
 sealed class BiometricOutcome {
@@ -38,7 +39,7 @@ fun promptForBiometric(
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
             val unlocked = result.cryptoObject?.cipher
             onResult(
-                if (unlocked == null) BiometricOutcome.Failed("تأیید انجام شد ولی کلید برنگشت؛ با گذرواژه باز کن.")
+                if (unlocked == null) BiometricOutcome.Failed(tr("تأیید انجام شد ولی کلید برنگشت؛ با گذرواژه باز کن."))
                 else BiometricOutcome.Unlocked(unlocked)
             )
         }
@@ -73,22 +74,22 @@ private fun errorMessage(code: Int): String? = when (code) {
     -> null
 
     BiometricPrompt.ERROR_LOCKOUT ->
-        "تلاش‌های ناموفق زیاد شد؛ حدود ۳۰ ثانیه صبر کن یا گذرواژه بزن."
+        tr("تلاش‌های ناموفق زیاد شد؛ حدود ۳۰ ثانیه صبر کن یا گذرواژه بزن.")
 
     BiometricPrompt.ERROR_LOCKOUT_PERMANENT ->
-        "اثر انگشت موقتاً قفل شده است؛ برای بازکردن قفل از گذرواژه استفاده کن."
+        tr("اثر انگشت موقتاً قفل شده است؛ برای بازکردن قفل از گذرواژه استفاده کن.")
 
     BiometricPrompt.ERROR_HW_UNAVAILABLE ->
-        "حسگر اثر انگشت الان در دسترس نیست؛ با گذرواژه باز کن."
+        tr("حسگر اثر انگشت الان در دسترس نیست؛ با گذرواژه باز کن.")
 
     BiometricPrompt.ERROR_NO_SPACE ->
-        "حافظهٔ امن دستگاه پر است؛ با گذرواژه باز کن."
+        tr("حافظهٔ امن دستگاه پر است؛ با گذرواژه باز کن.")
 
     BiometricPrompt.ERROR_TIMEOUT ->
-        "مهلت تأیید تمام شد؛ دوباره امتحان کن."
+        tr("مهلت تأیید تمام شد؛ دوباره امتحان کن.")
 
     BiometricPrompt.ERROR_UNABLE_TO_PROCESS ->
-        "خواندن اثر انگشت ناموفق بود؛ دوباره بزن."
+        tr("خواندن اثر انگشت ناموفق بود؛ دوباره بزن.")
 
-    else -> "تأیید اثر انگشت انجام نشد (کد $code)؛ با گذرواژه باز کن."
+    else -> tr("تأیید اثر انگشت انجام نشد (کد %s)؛ با گذرواژه باز کن.").format(code)
 }

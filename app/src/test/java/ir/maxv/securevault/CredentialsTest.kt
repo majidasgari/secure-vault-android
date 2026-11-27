@@ -1,6 +1,8 @@
 package ir.maxv.securevault
 
 import ir.maxv.securevault.core.Credentials
+import ir.maxv.securevault.ui.bankStyle
+import ir.maxv.securevault.ui.maskCardNumber
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,6 +44,26 @@ class CredentialsTest {
             assertEquals("$where has_otp", row.getBoolean("has_otp"), fields.hasOtp)
             assertEquals("$where has_password", row.getBoolean("has_password"), fields.hasPassword)
         }
+    }
+
+    @Test
+    fun `a card body parses its fields and keeps the note apart`() {
+        val body = "# کارت ملی\n\nبانک: بانک ملی ایران\nشماره کارت: 6037991234567890\n" +
+            "تاریخ انقضا: 1407/09\nCVV2: 1234\nصاحب حساب: محمد آزمون\n\n## یادداشت\n" +
+            "برای خرید اینترنتی.\n"
+        val fields = Credentials.parse(body)
+        assertTrue(fields.hasCard)
+        assertEquals("بانک ملی ایران", fields.bank)
+        assertEquals("6037991234567890", fields.number)
+        assertEquals("1407/09", fields.expiry)
+        assertEquals("1234", fields.cvv2)
+        assertEquals("محمد آزمون", fields.holder)
+        assertEquals("برای خرید اینترنتی.", fields.note)
+        //: The bank colour comes from the same palette the desktop uses.
+        val (colour, label) = bankStyle(fields.bank)
+        assertEquals("#b3122f", colour)
+        assertEquals("بانک ملی ایران", label)
+        assertEquals("6037 •••• •••• 7890", maskCardNumber(fields.number))
     }
 
     @Test

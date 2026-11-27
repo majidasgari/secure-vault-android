@@ -4,8 +4,14 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.util.Base64
 import ir.maxv.securevault.core.Blob
+import ir.maxv.securevault.core.AutofillMatch
+import ir.maxv.securevault.core.Credentials
+import ir.maxv.securevault.core.CredentialMatch
 import ir.maxv.securevault.core.LiteralHit
 import ir.maxv.securevault.core.LiteralSearch
+import ir.maxv.securevault.core.Learning
+import ir.maxv.securevault.core.LearningAction
+import ir.maxv.securevault.core.LearningChange
 import ir.maxv.securevault.core.SearchScope
 import ir.maxv.securevault.core.TamperDetected
 import ir.maxv.securevault.core.VaultMeta
@@ -29,6 +35,11 @@ data class SearchResult(
     val snippetMatchStart: Int,
     /** True when only the file's title matched: its body was never searched (secret, or not text). */
     val titleOnly: Boolean = false,
+    /**
+     * For a credential found by its fields (user name, site, address…): which fields matched.
+     * Always empty for a body hit, and never contains the value that matched.
+     */
+    val matchedFields: List<String> = emptyList(),
 )
 
 /** Outcome of a literal search run. */
@@ -89,7 +100,8 @@ class VaultSession(
         require(storeSource.isFile) { "secure.store is missing" }
 
         val metaCopy = VaultIndex.workingCopy(metaSource, workDir, VaultPaths.META_DB)
-        metaDb = SQLiteDatabase.openDatabase(metaCopy.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        // read-write: the phone writes its own notes and journal here (phase 5 of multi-client sync)
+        metaDb = SQLiteDatabase.openDatabase(metaCopy.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
 
         val storePlain = Blob.decryptStore(masterKey, storeSource.readBytes())
         val storeCopy = File(workDir, "store.dec")
@@ -307,6 +319,7 @@ class VaultSession(
             compareByDescending<SearchResult> { it.hits.size }
                 .thenBy { it.row.title.length }
         )
+        if (secretsOnly) results.addAll(credentialHits(query, results))
         return SearchOutcome(
             query = query,
             results = results,
@@ -319,6 +332,145 @@ class VaultSession(
         )
     }
 
+    /**
+     * Credential entries whose *fields* match [query] (a user name, a site, an address…).
+     *
+     * The password and the one-time secret are not in [CredentialMatch.FIELDS], so they cannot be
+     * matched even by accident; a hit reports field names, never the value. Only entries whose blob
+     * is on the device can be read, which is why this is limited to downloaded files.
+     *
+     * The parsed field map is cached for the life of the session and dropped when the number of
+     * downloaded credentials changes (a download or a sync while unlocked).
+     */
+    private fun credentialHits(query: String, already: List<SearchResult>): List<SearchResult> {
+        val fields = credentialFieldIndex()
+        val seen = already.mapTo(HashSet()) { it.row.path }
+        val hits = ArrayList<SearchResult>()
+        for ((path, values) in fields) {
+            if (path in seen) continue
+            val matched = CredentialMatch.matchedFields(values, query)
+            if (matched.isEmpty()) continue
+            val row = index.row(path) ?: continue
+            hits.add(
+                SearchResult(
+                    row = row,
+                    title = row.title,
+                    hits = emptyList(),
+                    snippet = row.path,
+                    snippetMatchStart = 0,
+                    titleOnly = true,
+                    matchedFields = matched,
+                )
+            )
+        }
+        return hits
+    }
+
+    /** path → its searchable credential fields (never a password), built once per session state. */
+    private var credentialFields: Map<String, Map<String, String>>? = null
+    private var credentialFieldsReady = -1
+
+    /** One stored login, as autofill needs it: the label to show and the two values to type. */
+    data class AutofillEntry(
+        val path: String,
+        val label: String,
+        val username: String,
+        val password: String,
+        val score: Int = 0,
+        /** The values this entry answers for: its site, its address, the site folder and its path. */
+        val hosts: List<String> = emptyList(),
+    )
+
+    private var autofillEntries: List<AutofillEntry>? = null
+    private var autofillReady = -1
+
+    /**
+     * Every downloaded login, parsed once per session state.
+     *
+     * Kept separate from [credentialFieldIndex] because filling needs the password: it lives only in
+     * this session's memory and is never written anywhere or built into a search structure.
+     */
+    private fun parsedCredentials(): List<AutofillEntry> {
+        val rows = index.rows.filter { !it.isDir && it.sensitivity == "secretfile" && it.blobId != null }
+        val present = rows.count { isDownloaded(it) }
+        autofillEntries?.let { if (present == autofillReady) return it }
+        val built = ArrayList<AutofillEntry>(present)
+        for (row in rows) {
+            if (!isDownloaded(row)) continue
+            val text = try {
+                readText(row, cache = false)
+            } catch (e: Exception) {
+                continue
+            }
+            val fields = Credentials.parse(text)
+            val segments = row.path.split("/")
+            built.add(
+                AutofillEntry(
+                    path = row.path,
+                    label = fields.site.ifBlank { row.title },
+                    username = fields.username,
+                    password = fields.password,
+                    hosts = listOfNotNull(
+                        fields.site,
+                        fields.url,
+                        segments.getOrNull(segments.size - 2).orEmpty(),
+                        row.path,
+                    ),
+                )
+            )
+        }
+        autofillEntries = built
+        autofillReady = present
+        return built
+    }
+
+    /**
+     * The logins to offer for [host], best match first.
+     *
+     * Only entries whose own hosts answer for the page are returned (see [AutofillMatch]); an entry
+     * with neither a user name nor a password is dropped, because filling nothing is not a suggestion.
+     */
+    fun autofillMatches(host: String, limit: Int = 5): List<AutofillEntry> =
+        parsedCredentials()
+            .map { it.copy(score = AutofillMatch.bestScore(host, it.hosts)) }
+            .filter { it.score > 0 && (it.username.isNotEmpty() || it.password.isNotEmpty()) }
+            .sortedWith(compareByDescending<AutofillEntry> { it.score }.thenBy { it.label })
+            .take(limit)
+
+    /** The newest logins, for a fill request that names no page host. */
+    fun recentCredentials(limit: Int = 20): List<AutofillEntry> {
+        val newest = index.rows
+            .filter { !it.isDir && it.sensitivity == "secretfile" && it.blobId != null }
+            .sortedByDescending { it.mtime }
+            .map { it.path }
+        val entries = parsedCredentials().associateBy { it.path }
+        return newest.mapNotNull { entries[it] }
+            .filter { it.username.isNotEmpty() || it.password.isNotEmpty() }
+            .take(limit)
+    }
+
+    private fun credentialFieldIndex(): Map<String, Map<String, String>> {
+        val rows = index.rows.filter { !it.isDir && it.sensitivity == "secretfile" && it.blobId != null }
+        val present = rows.count { isDownloaded(it) }
+        credentialFields?.let { if (present == credentialFieldsReady) return it }
+        val built = HashMap<String, Map<String, String>>(present * 2)
+        for (row in rows) {
+            if (!isDownloaded(row)) continue
+            val text = try {
+                readText(row, cache = false)
+            } catch (e: TamperDetected) {
+                continue
+            } catch (e: Exception) {
+                continue
+            }
+            // Only the four searchable values are kept: the parsed password never enters the cache.
+            built[row.path] = CredentialMatch.searchable(Credentials.parse(text))
+        }
+        credentialFields = built
+        credentialFieldsReady = present
+        return built
+    }
+
     /** Note text lines split for the reader (kept here so the UI stays dumb). */
     fun lineCount(row: VaultRow): Int = try {
         readText(row).count { it == '\n' } + 1
@@ -328,6 +480,240 @@ class VaultSession(
 
     /** How many readable notes are still missing locally. */
     fun missingTextCount(): Int = index.textFiles().count { !isDownloaded(it) }
+
+    /**
+     * Write [text] back into the vault as a new revision of [row].
+     *
+     * Order matters: the sealed blob is on disk *before* the row points at it, and the operation is
+     * queued in the same transaction as the row, so a crash leaves either "nothing happened" or
+     * "queued for upload" — never a row pointing at content that does not exist.
+     *
+     * shortcut: the previous blob file is left in the mirror until the sync prunes unreferenced blobs;
+     * deleting it here would break the other device mid-history.
+     */
+    fun saveNote(row: VaultRow, text: String): VaultRow {
+        val db = metaDb ?: throw IllegalStateException("vault_locked")
+        require(!row.isDir) { "not_a_file" }
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val blobId = newBlobId()
+        mirror.writeBytes(
+            VaultPaths.blobPath(blobId),
+            Blob.encrypt(masterKey, blobId, bytes, row.sensitivity),
+        )
+        val client = JournalStore.clientId(context, vaultId)
+        val baseRev = JournalStore.currentRev(db, row.path)
+        val rev = baseRev + 1
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            JournalStore.ensureSchema(db)
+            db.execSQL(
+                "UPDATE files SET blob_id=?, size=?, encrypted=1, mtime=?, rev=?, last_writer=? " +
+                    "WHERE logical_path=? COLLATE NOCASE",
+                arrayOf(blobId, bytes.size, now, rev, client, row.path),
+            )
+            JournalStore.record(
+                db, client, "put", row.path, baseRev, rev,
+                mapOf(
+                    "blob_id" to blobId,
+                    "size" to bytes.size,
+                    "encrypted" to 1,
+                    "sensitivity" to row.sensitivity,
+                    "mtime" to now,
+                ),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        persistMeta()
+        reload()
+        return index.row(row.path) ?: row
+    }
+
+    /**
+     * Create a new note at [path] and return its row.
+     *
+     * Same guarantees as [saveNote]: the blob exists before the row, and the row is born in the same
+     * transaction as its operation (`base_rev` 0, `rev` 1 — a create, which a peer only refuses when a
+     * tombstone says the path was deleted after the creator's snapshot).
+     */
+    fun createNote(path: String, text: String = "", sensitivity: String = "normal"): VaultRow {
+        val db = metaDb ?: throw IllegalStateException("vault_locked")
+        val logical = VaultPaths.normalize(path)
+        require(index.row(logical) == null) { "already_exists" }
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val blobId = newBlobId()
+        mirror.writeBytes(
+            VaultPaths.blobPath(blobId),
+            Blob.encrypt(masterKey, blobId, bytes, sensitivity),
+        )
+        val client = JournalStore.clientId(context, vaultId)
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            JournalStore.ensureSchema(db)
+            db.execSQL(
+                "INSERT INTO files(logical_path, blob_id, is_dir, size, encrypted, sensitivity, mtime, " +
+                    "created, source, rev, last_writer) VALUES(?,?,0,?,1,?,?,?,'ui',1,?)",
+                arrayOf(logical, blobId, bytes.size, sensitivity, now, now, client),
+            )
+            JournalStore.record(
+                db, client, "put", logical, 0, 1,
+                mapOf(
+                    "blob_id" to blobId,
+                    "size" to bytes.size,
+                    "encrypted" to 1,
+                    "sensitivity" to sensitivity,
+                    "mtime" to now,
+                ),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        persistMeta()
+        reload()
+        return index.row(logical) ?: throw IllegalStateException("create_failed")
+    }
+
+    /**
+     * Rename a note (its path, and so its title) without touching its content.
+     *
+     * The blob does not change: a rename is an index operation, and the peer applies it as a move.
+     */
+    fun renameNote(row: VaultRow, newPath: String): VaultRow {
+        val db = metaDb ?: throw IllegalStateException("vault_locked")
+        require(!row.isDir) { "not_a_file" }
+        val from = VaultPaths.normalize(row.path)
+        val to = VaultPaths.normalize(newPath)
+        require(from != to) { "same_path" }
+        require(index.row(to) == null) { "already_exists" }
+        val client = JournalStore.clientId(context, vaultId)
+        val baseRev = JournalStore.currentRev(db, from)
+        val rev = baseRev + 1
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            JournalStore.ensureSchema(db)
+            db.execSQL(
+                "UPDATE files SET logical_path=?, mtime=?, rev=?, last_writer=? " +
+                    "WHERE logical_path=? COLLATE NOCASE",
+                arrayOf(to, now, rev, client, from),
+            )
+            JournalStore.record(db, client, "rename", to, baseRev, rev, mapOf("from" to from))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        persistMeta()
+        reload()
+        return index.row(to) ?: throw IllegalStateException("rename_failed")
+    }
+
+    /**
+     * Apply one review action to [row]'s card and queue it for the peers.
+     *
+     * Mirrors `session.learning_seen/_reset/_stop`: the sixth review ends the cycle and drops the row,
+     * and every change is one `learning` op — metadata, so it never moves the note's own revision
+     * (`base_rev` stays current while `rev` is the op's, exactly like the desktop's `bump=False`).
+     */
+    fun learning(
+        row: VaultRow,
+        action: LearningAction,
+        now: Long = System.currentTimeMillis(),
+    ): LearningChange {
+        val db = metaDb ?: throw IllegalStateException("vault_locked")
+        require(!row.isDir) { "not_a_file" }
+        val current = learningRow(db, row)
+        if (action != LearningAction.RESET && current == null) {
+            throw NoSuchElementException("not_in_learning")
+        }
+        val next = when (action) {
+            LearningAction.SEEN -> Learning.reviewed(current!!.first, now)
+            LearningAction.RESET -> Learning.started(now)
+            LearningAction.STOP -> null
+        }
+        val started = if (action == LearningAction.RESET) now else current?.second ?: now
+        val removed = next == null || next.due <= 0L
+        val client = JournalStore.clientId(context, vaultId)
+        val baseRev = JournalStore.currentRev(db, row.path)
+        db.beginTransaction()
+        try {
+            JournalStore.ensureSchema(db)
+            if (removed) {
+                db.execSQL("DELETE FROM learning WHERE file_id=?", arrayOf<Any?>(row.id))
+                JournalStore.record(
+                    db, client, "learning", row.path, baseRev, baseRev + 1,
+                    mapOf("removed" to true),
+                )
+            } else {
+                db.execSQL(
+                    "INSERT INTO learning(file_id, stage, due, started, seen) VALUES(?,?,?,?,?) " +
+                        "ON CONFLICT(file_id) DO UPDATE SET stage=excluded.stage, " +
+                        "due=excluded.due, started=excluded.started, seen=excluded.seen",
+                    arrayOf<Any?>(row.id, next.stage, next.due, started, now),
+                )
+                JournalStore.record(
+                    db, client, "learning", row.path, baseRev, baseRev + 1,
+                    mapOf(
+                        "stage" to next.stage,
+                        "due" to next.due,
+                        "started" to started,
+                        "seen" to now,
+                    ),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        persistMeta()
+        reload()
+        return LearningChange(row.path, next?.stage ?: 0, next?.due ?: 0L, removed)
+    }
+
+    /** The card's `(stage, started)` in the table, or `null` when the note is not in learning. */
+    private fun learningRow(db: SQLiteDatabase, row: VaultRow): Pair<Int, Long>? =
+        db.rawQuery(
+            "SELECT stage, started FROM learning WHERE file_id=?",
+            arrayOf(row.id.toString()),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) to cursor.getLong(1) else null }
+
+    /** A fresh blob id: 16 random hex characters, the same shape the desktop hands out. */
+    private fun newBlobId(): String {
+        val bytes = ByteArray(8)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * The live metadata database, for the journal engine.
+     *
+     * It is the session's own working copy, not `mirror/meta.sqlite`: the session writes here and
+     * flushes with [commitExternalChanges], so applying a peer's operations anywhere else would be
+     * overwritten by the next note this device saves.
+     */
+    fun metaDatabase(): SQLiteDatabase = metaDb ?: throw IllegalStateException("vault_locked")
+
+    /** Flush the working metadata to the mirror and re-read the index (after a peer batch landed). */
+    fun commitExternalChanges() {
+        if (metaDb == null) return
+        persistMeta()
+        reload()
+    }
+
+    /** Flush the working metadata back into the mirror, so the next unlock and the sync see it. */
+    private fun persistMeta() {
+        val db = metaDb ?: return
+        try {
+            db.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        } catch (e: Exception) {
+            // a non-WAL database has nothing to checkpoint
+        }
+        val working = File(workDir, VaultPaths.META_DB)
+        if (working.isFile) mirror.writeBytes(VaultPaths.META_DB, working.readBytes())
+    }
 
     /** Re-read the metadata/content store after a sync while staying unlocked. */
     fun reload() {

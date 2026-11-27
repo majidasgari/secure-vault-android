@@ -2,4 +2,7 @@
 <resources>
     <string name="app_name">گنجینه</string>
     <string name="app_name_plain">Secure Vault</string>
+    <!-- Shown in Android's own autofill list and in its settings. -->
+    <string name="autofill_service_label">گنجینه</string>
+    <string name="autofill_service_description">نام کاربری و گذرواژه را از گنجینه در صفحهٔ ورود پر می‌کند.</string>
 </resources>

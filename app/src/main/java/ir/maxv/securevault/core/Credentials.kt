@@ -10,10 +10,23 @@ data class CredentialFields(
     val password: String = "",
     val otp: String = "",
     val url: String = "",
+    //: A Shetab card is the same body shape: a bank, a number, an expiry and the payment fields.
+    val bank: String = "",
+    val number: String = "",
+    val expiry: String = "",
+    val cvv2: String = "",
+    val pin2: String = "",
+    val account: String = "",
+    val sheba: String = "",
+    val holder: String = "",
+    /** The free text below `##` (the note proper), away from the `label: value` lines. */
+    val note: String = "",
 ) {
     val hasPassword: Boolean get() = password.isNotEmpty()
     val hasOtp: Boolean get() = otp.isNotEmpty()
     val hasUsername: Boolean get() = username.isNotEmpty()
+    val hasCard: Boolean get() = number.isNotEmpty() || sheba.isNotEmpty() || cvv2.isNotEmpty()
+    val hasAnyField: Boolean get() = hasPassword || hasOtp || hasUsername || hasCard
 }
 
 /**
@@ -48,6 +61,16 @@ object Credentials {
     private val OTP_KEYWORDS = listOf("otp", "totp", "2fa", "یکبارمصرف", "یک بار مصرف")
     private val URL_KEYWORDS = listOf("url", "آدرس", "نشانی", "website")
 
+    //: Card labels, the same spellings the desktop writer uses (``core/credentials.py``).
+    val BANK_LABELS = listOf("بانک", "نام بانک", "bank")
+    val NUMBER_LABELS = listOf("شماره کارت", "شمارهٔ کارت", "کارت", "card number", "card")
+    val EXPIRY_LABELS = listOf("تاریخ انقضا", "تاریخ انقضاء", "انقضا", "expiry", "expiry date", "exp")
+    val CVV2_LABELS = listOf("cvv2", "cv2", "cvv", "cvv2 (سه رقم)")
+    val PIN2_LABELS = listOf("رمز دوم", "رمز دوم پویا", "رمز دوم ثابت", "رمز اینترنتی", "pin2")
+    val ACCOUNT_LABELS = listOf("شماره حساب", "حساب", "account", "account number")
+    val SHEBA_LABELS = listOf("شبا", "شماره شبا", "sheba", "iban")
+    val HOLDER_LABELS = listOf("صاحب حساب", "نام صاحب حساب", "card holder", "holder")
+
     /** Markers the migration writes when a field has no value. */
     private val EMPTY_MARKERS = setOf("", "—", "-")
 
@@ -57,7 +80,13 @@ object Credentials {
     fun parse(body: String): CredentialFields {
         val fields = LinkedHashMap<String, String>()
         var inNotes = false
-        for (raw in body.split("\n")) {
+        var noteStart = -1
+        val lines = body.split("\n")
+        lines.forEachIndexed { index, raw ->
+            val line = raw.trim()
+            if (!inNotes && line.startsWith(SECTION_MARKER)) noteStart = index
+        }
+        for (raw in lines) {
             val line = raw.trim()
             if (line.isEmpty()) continue
             if (line.startsWith(SECTION_MARKER)) {
@@ -97,7 +126,47 @@ object Credentials {
             password = firstOf(PASSWORD_LABELS).ifEmpty { byKeyword(PASSWORD_KEYWORDS) },
             otp = firstOf(OTP_LABELS).ifEmpty { byKeyword(OTP_KEYWORDS) },
             url = firstOf(URL_LABELS).ifEmpty { byKeyword(URL_KEYWORDS) },
+            bank = firstOf(BANK_LABELS),
+            number = firstOf(NUMBER_LABELS),
+            expiry = firstOf(EXPIRY_LABELS),
+            cvv2 = firstOf(CVV2_LABELS),
+            pin2 = firstOf(PIN2_LABELS),
+            account = firstOf(ACCOUNT_LABELS),
+            sheba = firstOf(SHEBA_LABELS),
+            holder = firstOf(HOLDER_LABELS),
+            //: The `##` line is a section marker, not prose: the note starts on the next one.
+            note = if (noteStart >= 0) lines.drop(noteStart + 1).joinToString("\n").trim() else "",
         )
+    }
+
+    /**
+     * Return ``body`` with its OTP field set to ``value`` (replacing an existing one, or inserted
+     * before the ``##`` note section). ``null`` when the value is blank.
+     */
+    fun setOtp(body: String, value: String): String? {
+        val text = value.trim()
+        if (text.isEmpty()) return null
+        val label = OTP_LABELS.first()
+        val lines = body.split("\n").toMutableList()
+        val wanted = OTP_LABELS.map { it.lowercase(Locale.ROOT) }.toSet()
+        var replaced = false
+        for (index in lines.indices) {
+            val line = lines[index]
+            val split = line.indexOf(':')
+            if (split < 0) continue
+            val key = clean(line.substring(0, split)).lowercase(Locale.ROOT)
+            if (!replaced && key in wanted) {
+                lines[index] = "$label: $text"
+                replaced = true
+            }
+        }
+        if (!replaced) {
+            val cut = lines.indexOfFirst { it.trim().startsWith(SECTION_MARKER) }
+            val at = if (cut >= 0) cut else lines.size
+            lines.add(at, "$label: $text")
+            if (cut >= 0) lines.add(at + 1, "")
+        }
+        return lines.joinToString("\n")
     }
 
     private fun clean(value: String): String {

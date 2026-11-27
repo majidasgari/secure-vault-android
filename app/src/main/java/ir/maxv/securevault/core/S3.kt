@@ -285,6 +285,48 @@ class S3Client(
         return error
     }
 
+    /**
+     * Upload one object — the writer side of sync (operations and sealed blobs).
+     *
+     * [ifNoneMatch] sends `If-None-Match: *`: the provider answers 412 when the key already exists,
+     * which is the right answer for an immutable, content-addressed object — not an error.
+     */
+    fun put(
+        key: String,
+        data: ByteArray,
+        contentType: String = "application/octet-stream",
+        ifNoneMatch: Boolean = false,
+    ): Boolean {
+        val extra = LinkedHashMap<String, String>()
+        extra["content-type"] = contentType
+        if (ifNoneMatch) extra["if-none-match"] = "*"
+        val conn = open("PUT", key, payload = data, extraHeaders = extra)
+        return try {
+            val status = conn.responseCode
+            when {
+                status in 200..299 -> true
+                status == 412 -> false
+                else -> throw failure(conn, "PUT", key, status)
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Remove one object; a key that is already gone is not an error. */
+    fun delete(key: String): Boolean {
+        val conn = open("DELETE", key)
+        return try {
+            val status = conn.responseCode
+            when {
+                status in 200..299 || status == 404 -> true
+                else -> throw failure(conn, "DELETE", key, status)
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Return the object bytes, or `null` when the key does not exist (404 — and nothing else). */
     fun get(key: String): ByteArray? {
         val conn = open("GET", key)

@@ -52,6 +52,7 @@ import ir.maxv.securevault.core.Inline
 import ir.maxv.securevault.core.Markdown
 import ir.maxv.securevault.core.MdBlock
 import ir.maxv.securevault.core.PersianText
+import ir.maxv.securevault.core.tr
 
 /**
  * Markdown reader.
@@ -293,7 +294,7 @@ private fun CodeBlock(block: MdBlock.Code) {
             TextButton(onClick = { clipboard.setText(AnnotatedString(block.code)) }) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("رونوشت", style = MaterialTheme.typography.bodySmall)
+                Text(tr("رونوشت"), style = MaterialTheme.typography.bodySmall)
             }
         }
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -345,7 +346,7 @@ private fun VaultImage(
         ) {
             Icon(Icons.Filled.Image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                alt.ifBlank { "تصویر" },
+                alt.ifBlank { tr("تصویر") },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
@@ -353,7 +354,7 @@ private fun VaultImage(
             TextButton(onClick = { onNeedImage(url) }) {
                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("دریافت", style = MaterialTheme.typography.bodySmall)
+                Text(tr("دریافت"), style = MaterialTheme.typography.bodySmall)
             }
         }
     }

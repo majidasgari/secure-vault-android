@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,16 +24,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -50,6 +54,7 @@ import ir.maxv.securevault.core.PersianText
 import ir.maxv.securevault.data.SearchOutcome
 import ir.maxv.securevault.data.SearchResult
 import ir.maxv.securevault.data.SyncProgress
+import ir.maxv.securevault.core.tr
 
 /**
  * Literal search.
@@ -58,6 +63,7 @@ import ir.maxv.securevault.data.SyncProgress
  * normalisation) against the decrypted bodies of every locally available note — not through a
  * token index, so a partial word, a path fragment or a code snippet all hit.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     results: SearchOutcome?,
@@ -67,44 +73,55 @@ fun SearchScreen(
     onSearch: (String, Boolean, Boolean) -> Unit,
     onOpen: (SearchResult) -> Unit,
     onDownloadAll: () -> Unit,
+    focusInput: Boolean = false,
 ) {
     var query by remember { mutableStateOf(results?.query ?: "") }
-    var titlesOnly by remember { mutableStateOf(false) }
-    var secretsOnly by remember { mutableStateOf(false) }
+    // Arriving from the notification means "let me type": take the caret and open the keyboard.
+    val inputField = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(focusInput) {
+        if (focusInput) inputField.requestFocus()
+    }
+    // The three controls are actions, not toggles: each one searches in its own mode right away.
+    // The keyboard's Search key repeats the mode last used.
+    var lastMode by remember { mutableStateOf(SearchMode.TEXT) }
+    // A search is a finished action: dropping focus is what actually closes the soft keyboard.
+    val focus = LocalFocusManager.current
+
+    fun runSearch(mode: SearchMode) {
+        lastMode = mode
+        focus.clearFocus()
+        onSearch(query, mode.titlesOnly, mode.secretsOnly)
+    }
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                label = { Text("جست‌وجوی لفظی") },
+                label = { Text(tr("جست‌وجوی لفظی")) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch(query, titlesOnly, secretsOnly) }),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardActions = KeyboardActions(onSearch = { runSearch(lastMode) }),
+                modifier = Modifier.fillMaxWidth().focusRequester(inputField),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(
-                    selected = titlesOnly,
-                    onClick = { titlesOnly = !titlesOnly },
-                    label = { Text("فقط عنوان‌ها") },
-                )
-                FilterChip(
-                    selected = secretsOnly,
-                    onClick = {
-                        secretsOnly = !secretsOnly
-                        onSearch(query, titlesOnly, secretsOnly)
-                    },
-                    label = { Text("فقط فایل‌های رمز") },
-                )
-                Button(onClick = { onSearch(query, titlesOnly, secretsOnly) }, enabled = query.isNotBlank()) {
-                    Text("جست‌وجو")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Three peer actions, no selection state and no fourth "search" button: each one
+                // runs its own search immediately.
+                SearchMode.entries.forEach { candidate ->
+                    FilledTonalButton(
+                        onClick = { runSearch(candidate) },
+                        enabled = query.isNotBlank(),
+                    ) {
+                        Text(tr(candidate.label))
+                    }
                 }
             }
             Text(
-                "محتوای فایل‌های محرمانه جست‌وجو نمی‌شود؛ اگر عنوانشان بخورد، همان عنوان نشان داده می‌شود " +
-                    "و متن را با تأیید صریح در خودِ یادداشت می‌بینی.",
+                tr("محتوای فایل‌های محرمانه جست‌وجو نمی‌شود؛ اگر عنوانشان بخورد، همان عنوان نشان داده می‌شود و متن را با تأیید صریح در خودِ یادداشت می‌بینی. در حالت «فایل‌های رمزدار»، سایت، دسته، آدرس و نام کاربری هم جست‌وجو می‌شوند — هرگز پسورد."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -115,14 +132,14 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "اسکن ${p.done} از ${p.total} یادداشت…",
+                        tr("اسکن %s از %s یادداشت…").format(p.done, p.total),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } ?: Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.height(16.dp).width(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("آماده‌سازی…", style = MaterialTheme.typography.bodySmall)
+                    Text(tr("آماده‌سازی…"), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -132,26 +149,27 @@ fun SearchScreen(
                 Card(Modifier.fillMaxWidth().padding(horizontal = 14.dp), shape = RoundedCornerShape(12.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "${outcome.notDownloaded} یادداشت روی این دستگاه نیست و در جست‌وجو نیامده است.",
+                            tr("%s یادداشت روی این دستگاه نیست و در جست‌وجو نیامده است.").format(outcome.notDownloaded),
                             style = MaterialTheme.typography.bodySmall,
                         )
                         TextButton(onClick = onDownloadAll) {
                             Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("دریافت یادداشت‌های متنی")
+                            Text(tr("دریافت یادداشت‌های متنی"))
                         }
                     }
                 }
             }
             Text(
-                "${outcome.results.size} نتیجه در ${outcome.scanned} یادداشت (${outcome.elapsedMs} میلی‌ثانیه)" +
+                tr("%s نتیجه در %s یادداشت (%s میلی‌ثانیه)")
+                    .format(outcome.results.size, outcome.scanned, outcome.elapsedMs) +
                     if (!outcome.titlesOnly && outcome.titleOnly > 0) {
-                        " — ${outcome.titleOnly} مورد فقط با عنوان پیدا شد"
+                        tr(" — %s مورد فقط با عنوان پیدا شد").format(outcome.titleOnly)
                     } else {
                         ""
                     } +
                     if (outcome.skipped > 0) {
-                        " — ${outcome.skipped} یادداشت بزرگ‌تر از ۴ مگابایت بود و اسکن نشد"
+                        tr(" — %s یادداشت بزرگ‌تر از ۴ مگابایت بود و اسکن نشد").format(outcome.skipped)
                     } else {
                         ""
                     },
@@ -191,7 +209,7 @@ private fun ResultRow(result: SearchResult, query: String, onClick: () -> Unit) 
                 )
                 if (result.titleOnly) {
                     Text(
-                        "فقط عنوان",
+                        tr("فقط عنوان"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -218,12 +236,25 @@ private fun ResultRow(result: SearchResult, query: String, onClick: () -> Unit) 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+            if (result.matchedFields.isNotEmpty()) {
+                // Why it matched — a field name, never the value (the search never sees one).
+                Text(
+                    tr("در %s پیدا شد").format(
+                        result.matchedFields.joinToString(tr("، ")) { field ->
+                            tr(ir.maxv.securevault.core.CredentialMatch.LABELS[field] ?: field)
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
             when {
+                result.matchedFields.isNotEmpty() -> Unit
                 // The body of a secret file is never decrypted for a search, so there is no snippet
                 // to show — saying so beats an empty box the user would read as "no match".
                 result.titleOnly && result.row.isSecret ->
                     Text(
-                        "محتوای این فایل محرمانه است و جست‌وجو نمی‌شود؛ عنوانش خورده است.",
+                        tr("محتوای این فایل محرمانه است و جست‌وجو نمی‌شود؛ عنوانش خورده است."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -266,3 +297,19 @@ private fun HighlightedSnippet(snippet: String, query: String) {
 }
 
 private val HighlightColor = androidx.compose.ui.graphics.Color(0x66FFC95C)
+
+/**
+ * The three ways a literal search can look at the vault — one at a time, never a combination.
+ *
+ * Modelled as one value instead of two independent switches: "titles only" and "credential files"
+ * are not toggles that can contradict each other, they are modes.
+ */
+private enum class SearchMode(
+    val titlesOnly: Boolean,
+    val secretsOnly: Boolean,
+    val label: String,
+) {
+    TITLES(titlesOnly = true, secretsOnly = false, label = "فقط عنوان‌ها"),
+    TEXT(titlesOnly = false, secretsOnly = false, label = "متن"),
+    CREDENTIALS(titlesOnly = false, secretsOnly = true, label = "فایل‌های رمزدار"),
+}

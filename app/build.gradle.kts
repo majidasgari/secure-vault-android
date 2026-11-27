@@ -22,8 +22,8 @@ android {
         applicationId = "ir.maxv.securevault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.4.0"
+        versionCode = 35
+        versionName = "1.9.8"
         resourceConfigurations += listOf("fa", "en")
     }
 
@@ -93,6 +93,10 @@ dependencies {
     // fingerprint unlock: BiometricPrompt (needs a FragmentActivity host)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.fragment)
+    // QR scan for one-time-password setup (Authenticator's own flow)
+    implementation(libs.zxing.android.embedded)
+    // daily «learning» reminder in the notification bar (survives reboots)
+    implementation(libs.androidx.work.runtime.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)

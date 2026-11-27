@@ -89,6 +89,6 @@ object VaultSql {
 
     /** A readable description of a schema this app cannot browse, for the error banner. */
     fun unusableKeyMessage(columns: Set<String>): String =
-        "جدول files در این آینه ستون مسیر را ندارد (ستون‌ها: " +
-            columns.sorted().joinToString(", ") + ")"
+        tr("جدول files در این آینه ستون مسیر را ندارد (ستون‌ها: %s)")
+            .format(columns.sorted().joinToString(", "))
 }

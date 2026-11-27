@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import ir.maxv.securevault.data.LocalSettings
+import ir.maxv.securevault.core.tr
 
 /**
  * First run: the bucket coordinates and the S3 keys.
@@ -77,18 +78,17 @@ fun SetupScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(10.dp))
-            Text("گنجینهٔ همراه", style = MaterialTheme.typography.titleLarge)
+            Text(tr("گنجینهٔ همراه"), style = MaterialTheme.typography.titleLarge)
         }
         Text(
-            "نسخهٔ اندروید گنجینه: فقط خواندن. این برنامه هیچ چیزی در باکت نمی‌نویسد و قفل نوشتن " +
-                "را هم برنمی‌دارد؛ هرچه در دسکتاپ ساخته می‌شود، اینجا فقط خوانده می‌شود.",
+            tr("نسخهٔ اندروید گنجینه: فقط خواندن. این برنامه هیچ چیزی در باکت نمی‌نویسد و قفل نوشتن را هم برنمی‌دارد؛ هرچه در دسکتاپ ساخته می‌شود، اینجا فقط خوانده می‌شود."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("نشانی باکت", style = MaterialTheme.typography.titleMedium)
+                Text(tr("نشانی باکت"), style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = endpoint,
                     onValueChange = { endpoint = it },
@@ -124,10 +124,10 @@ fun SetupScreen(
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("کلیدهای دسترسی", style = MaterialTheme.typography.titleMedium)
+                Text(tr("کلیدهای دسترسی"), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    if (hasCredentials) "کلیدها ذخیره شده‌اند؛ برای تغییر، مقدار تازه وارد کن."
-                    else "کلیدها با کلید سخت‌افزاری همین دستگاه رمز می‌شوند و داخل والت نمی‌روند.",
+                    if (hasCredentials) tr("کلیدها ذخیره شده‌اند؛ برای تغییر، مقدار تازه وارد کن.")
+                    else tr("کلیدها با کلید سخت‌افزاری همین دستگاه رمز می‌شوند و داخل والت نمی‌روند."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -155,7 +155,7 @@ fun SetupScreen(
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = onDismissError) { Text("باشه") }
+                    OutlinedButton(onClick = onDismissError) { Text(tr("باشه")) }
                 }
             }
         }
@@ -169,13 +169,13 @@ fun SetupScreen(
         ) {
             Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("ذخیره و همگام‌سازی")
+            Text(tr("ذخیره و همگام‌سازی"))
         }
         OutlinedButton(
             enabled = busy == null,
             onClick = { onTest(settings(), access.trim(), secret.trim()) },
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("تست اتصال") }
+        ) { Text(tr("تست اتصال")) }
 
         if (busy != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -87,6 +87,38 @@ object Blob {
         ("sv/" + blobId + "/" + sensitivity).toByteArray(Charsets.UTF_8)
 
     /**
+     * Seal [data] into a blob — the writer side of the same format (phase 5 of multi-client sync).
+     *
+     * ``saltOverride``/``nonceOverride`` exist for the parity test only: with the desktop's own salt
+     * and nonce the two implementations must produce byte-identical blobs.
+     */
+    fun encrypt(
+        masterKey: ByteArray,
+        blobId: String,
+        data: ByteArray,
+        sensitivity: String,
+        plain: Boolean = false,
+        kdfId: Int = KDF_ARGON2ID,
+        saltOverride: ByteArray? = null,
+        nonceOverride: ByteArray? = null,
+    ): ByteArray {
+        val flags = if (plain) 0x01 else 0x00
+        val headerPrefix = MAGIC + byteArrayOf(
+            FORMAT_VERSION.toByte(), kdfId.toByte(), flags.toByte(), 0,
+        )
+        val aad = aad(blobId, sensitivity)
+        if (plain) {
+            val nonce = ByteArray(NONCE_SIZE)
+            val mac = Crypto.hmacSha256(masterKey, headerPrefix + nonce + aad)
+            return headerPrefix + mac.copyOfRange(0, SALT_SIZE) + nonce + data
+        }
+        val salt = saltOverride ?: Crypto.randomBytes(SALT_SIZE)
+        val nonce = nonceOverride ?: Crypto.randomBytes(NONCE_SIZE)
+        val key = fileKey(masterKey, blobId, salt)
+        return headerPrefix + salt + nonce + Crypto.aesGcmEncrypt(key, nonce, data, aad)
+    }
+
+    /**
      * Decrypt [blob] for [blobId] at [sensitivity].
      *
      * @throws TamperDetected whenever the header is malformed or the payload does not authenticate.

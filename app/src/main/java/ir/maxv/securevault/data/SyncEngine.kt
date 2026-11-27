@@ -8,6 +8,7 @@ import ir.maxv.securevault.core.SyncPlanner
 import ir.maxv.securevault.core.SyncState
 import ir.maxv.securevault.core.VaultMeta
 import ir.maxv.securevault.core.VaultPaths
+import ir.maxv.securevault.core.tr
 
 /** Live progress of a sync run. */
 data class SyncProgress(
@@ -26,6 +27,8 @@ data class SyncResult(
     val unchanged: Int,
     val bytes: Long,
     val failed: List<String>,
+    /** True when the caller asked to stop and the run ended early. */
+    val cancelled: Boolean = false,
 )
 
 class VaultNotInBucket(message: String) : Exception(message)
@@ -88,9 +91,9 @@ class SyncEngine(
         val remote = listRemote()
         val metadata = remote.filterKeys { it in VaultPaths.METADATA_FILES }
         val metaObject = metadata[VaultPaths.META_FILE]
-            ?: throw VaultNotInBucket("در مسیر «${prefix.trimEnd('/')}» والت پیدا نشد.")
+            ?: throw VaultNotInBucket(tr("در مسیر «%s» والت پیدا نشد.").format(prefix.trimEnd('/')))
         if (!metadata.containsKey(VaultPaths.META_DB) || !metadata.containsKey(VaultPaths.STORE_FILE)) {
-            throw VaultNotInBucket("آینهٔ باکت ناقص است (meta.sqlite یا secure.store نیست).")
+            throw VaultNotInBucket(tr("آینهٔ باکت ناقص است (meta.sqlite یا secure.store نیست)."))
         }
 
         val local = state.all()
@@ -132,8 +135,12 @@ class SyncEngine(
 
         val metaText = mirror.readText(VaultPaths.META_FILE)
             ?: throw VaultNotInBucket(
-                "فایل فرادادهٔ والت دریافت نشد (کلید «${keyOf(VaultPaths.META_FILE)}»" +
-                    if (failed.isEmpty()) ")." else "، ناموفق‌ها: ${failed.joinToString("، ")})."
+                if (failed.isEmpty()) {
+                    tr("فایل فرادادهٔ والت دریافت نشد (کلید «%s»).").format(keyOf(VaultPaths.META_FILE))
+                } else {
+                    tr("فایل فرادادهٔ والت دریافت نشد (کلید «%s»، ناموفق‌ها: %s).")
+                        .format(keyOf(VaultPaths.META_FILE), failed.joinToString(tr("، ")))
+                }
             )
         val meta = VaultMeta.parse(metaText)
         onProgress(SyncProgress("metadata", total, total, "", bytes))
@@ -146,17 +153,27 @@ class SyncEngine(
         state: SyncState,
         onProgress: (SyncProgress) -> Unit,
         phase: String = "blobs",
+        shouldStop: () -> Boolean = { false },
     ): SyncResult {
         val pending = rows.filter { row ->
             val blobId = row.blobId ?: return@filter false
             val relative = VaultPaths.blobPath(blobId)
             val localSize = mirror.length(relative)
-            localSize < 0 || (row.size > 0 && localSize != row.size)
+            // A stored blob carries a header, so it is never the recorded size: only a file
+            // shorter than the plaintext is a real (partial) miss. Comparing for equality here
+            // re-downloaded the whole vault on every run.
+            localSize < 0 || (row.size > 0 && localSize < row.size)
         }
         var bytes = 0L
         var downloaded = 0
+        var cancelled = false
         val failed = ArrayList<String>()
         for ((position, row) in pending.withIndex()) {
+            // The user asked to stop: report what actually landed, never a fake total.
+            if (shouldStop()) {
+                cancelled = true
+                break
+            }
             val blobId = row.blobId ?: continue
             val relative = VaultPaths.blobPath(blobId)
             onProgress(SyncProgress(phase, position, pending.size, row.path, bytes))
@@ -171,8 +188,8 @@ class SyncEngine(
                 failed.add(row.path)
             }
         }
-        onProgress(SyncProgress(phase, pending.size, pending.size, "", bytes))
-        return SyncResult(downloaded, 0, rows.size - pending.size, bytes, failed)
+        if (!cancelled) onProgress(SyncProgress(phase, pending.size, pending.size, "", bytes))
+        return SyncResult(downloaded, 0, rows.size - pending.size, bytes, failed, cancelled)
     }
 
     fun downloadOne(row: VaultRow): Boolean {

@@ -78,6 +78,21 @@ object Crypto {
         }
     }
 
+    /** AES-256-GCM encrypt; the output is ciphertext||tag, exactly what the desktop writes. */
+    fun aesGcmEncrypt(key: ByteArray, nonce: ByteArray, payload: ByteArray, aad: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(payload)
+    }
+
+    /** Cryptographic randomness from the platform provider. */
+    fun randomBytes(size: Int): ByteArray {
+        val out = ByteArray(size)
+        java.security.SecureRandom().nextBytes(out)
+        return out
+    }
+
     fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean =
         MessageDigest.isEqual(a, b)
 }

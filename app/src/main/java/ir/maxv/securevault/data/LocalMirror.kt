@@ -34,16 +34,22 @@ class LocalMirror(private val context: Context) {
     fun writeBytes(relative: String, data: ByteArray) {
         val target = resolve(relative)
         target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, target.name + ".tmp")
-        FileOutputStream(tmp).use { out ->
-            out.write(data)
-            out.flush()
-            out.fd.sync()
-        }
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
+        // A unique temp name per write: two writers (a sync and a note save, or two repairs) used to
+        // share `meta.sqlite.tmp`, and one deleting the other's half-written file is how this mirror
+        // lost `meta.sqlite` once. The rename then *replaces* the target (POSIX), so it is never
+        // missing in between.
+        val tmp = File.createTempFile(target.name + ".", ".tmp", target.parentFile)
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(data)
+                out.flush()
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
         }
     }
 
@@ -133,6 +139,12 @@ data class LocalSettings(
     val prefetchMaxBytes: Long = 2L * 1024 * 1024,
     val prefetchAttachments: Boolean = true,
     val prefetchAfterSync: Boolean = false,
+    /** Automatic S3 sync cadence while the vault is open; 0 turns it off. */
+    val syncMinutes: Int = 15,
+    /** Minutes the vault may stay unlocked in the background; 0 means it never locks itself. */
+    val autoLockMinutes: Int = 0,
+    /** "fa" or "en" — the language of the app's own texts, not of the vault. */
+    val lang: String = "fa",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("endpoint", endpoint)
@@ -142,6 +154,9 @@ data class LocalSettings(
         .put("prefetch_max_bytes", prefetchMaxBytes)
         .put("prefetch_attachments", prefetchAttachments)
         .put("prefetch_after_sync", prefetchAfterSync)
+        .put("sync_minutes", syncMinutes)
+        .put("auto_lock_minutes", autoLockMinutes)
+        .put("lang", lang)
 
     companion object {
         fun fromJson(json: JSONObject): LocalSettings = LocalSettings(
@@ -152,6 +167,9 @@ data class LocalSettings(
             prefetchMaxBytes = json.optLong("prefetch_max_bytes", 2L * 1024 * 1024),
             prefetchAttachments = json.optBoolean("prefetch_attachments", true),
             prefetchAfterSync = json.optBoolean("prefetch_after_sync", false),
+            syncMinutes = json.optInt("sync_minutes", 15),
+            autoLockMinutes = json.optInt("auto_lock_minutes", 0),
+            lang = json.optString("lang", "fa"),
         )
     }
 }

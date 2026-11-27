@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="گنجینه">
+  <title>گنجینه</title>
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b4a63"/>
+      <stop offset="1" stop-color="#1d2635"/>
+    </linearGradient>
+    <linearGradient id="shackle" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f3c969"/>
+      <stop offset="1" stop-color="#c8952f"/>
+    </linearGradient>
+  </defs>
+  <!-- the whole icon is a white disc: no launcher plate, no corners -->
+  <circle cx="256" cy="256" r="248" fill="#ffffff"/>
+  <circle cx="256" cy="256" r="247" fill="none" stroke="#e3e7ee" stroke-width="3"/>
+  <!-- the desktop app's own vault mark, centred inside the disc -->
+  <g transform="translate(256 256) scale(1.45) translate(-128 -133)">
+    <rect x="30" y="86" width="196" height="146" rx="22" fill="url(#body)" stroke="#0f1520" stroke-width="4"/>
+    <rect x="46" y="102" width="164" height="114" rx="14" fill="none" stroke="#5d708f" stroke-width="3" opacity="0.55"/>
+    <path d="M92 86V70a36 36 0 0 1 72 0v16" fill="none" stroke="url(#shackle)" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="128" cy="159" r="26" fill="url(#shackle)" stroke="#8a6516" stroke-width="3"/>
+    <circle cx="128" cy="159" r="10" fill="#1d2635"/>
+    <rect x="124" y="159" width="8" height="26" rx="4" fill="#1d2635"/>
+    <circle cx="52" cy="112" r="4" fill="#8fa6c8"/>
+    <circle cx="52" cy="132" r="4" fill="#8fa6c8"/>
+    <circle cx="52" cy="152" r="4" fill="#8fa6c8"/>
+  </g>
+</svg>

@@ -65,6 +65,28 @@ class LearningTest {
     }
 
     @Test
+    fun aReviewMovesTheCardOneIntervalAndTheSixthEndsTheCycle() {
+        val now = 500 * day
+        // Stage 0 (nothing reviewed yet) → stage 1, due two days out.
+        assertEquals(LearningState(1, now + 2 * day), Learning.reviewed(0, now))
+        assertEquals(LearningState(3, now + 8 * day), Learning.reviewed(2, now))
+        // The sixth review closes the cycle: stage 6, no due moment.
+        assertEquals(LearningState(6, 0), Learning.reviewed(5, now))
+        // Restarting is the first interval again, tomorrow.
+        assertEquals(LearningState(0, now + day), Learning.started(now))
+        // A finished card stays finished even if a peer sends it again.
+        assertEquals(LearningState(6, 0), Learning.reviewed(9, now))
+    }
+
+    @Test
+    fun theReminderNamesOneCardAndCountsTheRest() {
+        assertEquals("", Learning.reminderText(0, "هرچه"))
+        assertEquals("«بودن یا نبودن» برای مرور امروز", Learning.reminderText(1, "بودن یا نبودن"))
+        assertEquals("1 یادداشت برای مرور امروز", Learning.reminderText(1, null))
+        assertEquals("4 یادداشت برای مرور امروز", Learning.reminderText(4, "بودن یا نبودن"))
+    }
+
+    @Test
     fun aMirrorWithoutTheTableHasNoCards() {
         val index = VaultIndex(
             listOf(VaultRow(1, "a.md", "blob", false, 10, "normal", 0)),

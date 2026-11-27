@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import ir.maxv.securevault.data.SyncProgress
 import ir.maxv.securevault.data.VaultInfo
+import ir.maxv.securevault.core.tr
 
 /** The unlock screen: fingerprint (when set up), one password field, the vault's parameters, sync. */
 @Composable
@@ -78,9 +79,9 @@ fun UnlockScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(10.dp))
-            Text("گشودن گنجینه", style = MaterialTheme.typography.titleLarge)
+            Text(tr("گشودن گنجینه"), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = "تنظیمات") }
+            IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = tr("تنظیمات")) }
         }
 
         info?.let { VaultInfoCard(it) }
@@ -93,10 +94,10 @@ fun UnlockScreen(
             ) {
                 Icon(Icons.Filled.Fingerprint, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (busy != null) "در حال گشودن…" else "گشودن با اثر انگشت")
+                Text(if (busy != null) tr("در حال گشودن…") else tr("گشودن با اثر انگشت"))
             }
             Text(
-                "یا گذرواژهٔ اصلی را بزن:",
+                tr("یا گذرواژهٔ اصلی را بزن:"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -105,7 +106,7 @@ fun UnlockScreen(
         OutlinedTextField(
             value = password,
             onValueChange = { password = it },
-            label = { Text("گذرواژهٔ اصلی") },
+            label = { Text(tr("گذرواژهٔ اصلی")) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
@@ -118,13 +119,13 @@ fun UnlockScreen(
             onClick = { onUnlock(password) },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (busy != null) "در حال گشودن…" else "گشودن")
+            Text(if (busy != null) tr("در حال گشودن…") else tr("گشودن"))
         }
 
         OutlinedButton(onClick = onSync, enabled = busy == null, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.CloudSync, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("همگام‌سازی با S3")
+            Text(tr("همگام‌سازی با S3"))
         }
 
         if (busy != null) {
@@ -140,23 +141,20 @@ fun UnlockScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(error, color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = onDismissError) { Text("باشه") }
+                    OutlinedButton(onClick = onDismissError) { Text(tr("باشه")) }
                 }
             }
         }
 
         Text(
-            "گذرواژه فقط برای بازکردن کلید روی همین دستگاه است؛ جایی ذخیره نمی‌شود و " +
-                "بازیابی هم ندارد. کلید با Argon2id ساخته می‌شود و همین گوشی باید چند لحظه و " +
-                "حدود ۲۵۶ مگابایت حافظه آزاد داشته باشد.",
+            tr("گذرواژه فقط برای بازکردن کلید روی همین دستگاه است؛ جایی ذخیره نمی‌شود و بازیابی هم ندارد. کلید با Argon2id ساخته می‌شود و همین گوشی باید چند لحظه و حدود ۲۵۶ مگابایت حافظه آزاد داشته باشد."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         if (biometricEnabled) {
             Text(
-                "اثر انگشت همین گوشی کلید گنجینه را نگه می‌دارد و پشت تأیید اثر انگشت قفل است؛ " +
-                    "اگر اثر انگشت‌های دستگاه عوض شود آن کلید باطل می‌شود و دوباره گذرواژه لازم است.",
+                tr("اثر انگشت همین گوشی کلید گنجینه را نگه می‌دارد و پشت تأیید اثر انگشت قفل است؛ اگر اثر انگشت‌های دستگاه عوض شود آن کلید باطل می‌شود و دوباره گذرواژه لازم است."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -168,18 +166,19 @@ fun UnlockScreen(
 fun VaultInfoCard(info: VaultInfo) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("محتوای این نسخهٔ محلی", style = MaterialTheme.typography.titleMedium)
-            InfoLine("شناسهٔ والت", info.vaultId.take(8))
-            InfoLine("یادداشت‌ها", "${info.notes} فایل در ${info.folders} پوشه")
-            InfoLine("محرمانه", "${info.secrets} فایل با سطح secret/secretfile")
-            InfoLine("دریافت‌شده", "${info.downloadedNotes} از ${info.notes} یادداشت متنی")
-            InfoLine("حجم محلی", "${info.localBytes / 1024 / 1024} مگابایت")
+            Text(tr("محتوای این نسخهٔ محلی"), style = MaterialTheme.typography.titleMedium)
+            InfoLine(tr("شناسهٔ والت"), info.vaultId.take(8))
+            InfoLine(tr("یادداشت‌ها"), tr("%s فایل در %s پوشه").format(info.notes, info.folders))
+            InfoLine(tr("محرمانه"), tr("%s فایل با سطح secret/secretfile").format(info.secrets))
+            InfoLine(tr("دریافت‌شده"), tr("%s از %s فایل").format(info.downloadedFiles, info.files) +
+                if (info.remainingFiles > 0) tr(" — %s مانده").format(info.remainingFiles) else tr(" — کامل"))
+            InfoLine(tr("حجم محلی"), tr("%s مگابایت").format(info.localBytes / 1024 / 1024))
             InfoLine(
-                "کلید",
-                "Argon2id · ${info.argonMemoryMib} مگابایت · t=${info.argonTimeCost} · p=${info.argonParallelism}"
+                tr("کلید"),
+                tr("Argon2id · %s مگابایت · t=%s · p=%s").format(info.argonMemoryMib, info.argonTimeCost, info.argonParallelism)
             )
             if (info.lastSyncAt > 0) {
-                InfoLine("آخرین همگام‌سازی", relativeTime(info.lastSyncAt))
+                InfoLine(tr("آخرین همگام‌سازی"), relativeTime(info.lastSyncAt))
             }
         }
     }
@@ -216,7 +215,7 @@ fun ProgressCard(progress: SyncProgress) {
             }
             if (progress.bytes > 0) {
                 Text(
-                    "${progress.bytes / 1024} کیلوبایت",
+                    tr("%s کیلوبایت").format(progress.bytes / 1024),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -230,9 +229,9 @@ fun relativeTime(epochMillis: Long): String {
     val diff = System.currentTimeMillis() - epochMillis
     val minutes = diff / 60_000
     return when {
-        minutes < 1 -> "همین حالا"
-        minutes < 60 -> "$minutes دقیقه پیش"
-        minutes < 24 * 60 -> "${minutes / 60} ساعت پیش"
-        else -> "${minutes / (24 * 60)} روز پیش"
+        minutes < 1 -> tr("همین حالا")
+        minutes < 60 -> tr("%s دقیقه پیش").format(minutes)
+        minutes < 24 * 60 -> tr("%s ساعت پیش").format(minutes / 60)
+        else -> tr("%s روز پیش").format(minutes / (24 * 60))
     }
 }

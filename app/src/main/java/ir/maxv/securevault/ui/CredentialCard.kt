@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import ir.maxv.securevault.core.CredentialFields
 import ir.maxv.securevault.core.Totp
 import kotlinx.coroutines.delay
+import ir.maxv.securevault.core.tr
 
 /**
  * The live fields of one credential entry: the rotating code and the values worth copying.
@@ -79,13 +80,13 @@ fun CredentialCard(fields: CredentialFields, modifier: Modifier = Modifier) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (code != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("کد یکبارمصرف", style = MaterialTheme.typography.titleMedium)
+                    Text(tr("کد یکبارمصرف"), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = if (code.live && code.remaining != null) {
-                            "${code.remaining} ثانیه مانده"
+                            tr("%s ثانیه مانده").format(code.remaining)
                         } else {
-                            "کد پشتیبان (بدون شمارش)"
+                            tr("کد پشتیبان (بدون شمارش)")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -106,20 +107,20 @@ fun CredentialCard(fields: CredentialFields, modifier: Modifier = Modifier) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = {
-                        copySensitive(context, "کد یکبارمصرف", code.code)
-                        status = "کد رونوشت شد."
-                    }) { Text("رونوشت کد") }
+                        copySensitive(context, tr("کد یکبارمصرف"), code.code)
+                        status = tr("کد رونوشت شد.")
+                    }) { Text(tr("رونوشت کد")) }
                     if (fields.hasUsername) {
                         TextButton(onClick = {
-                            copySensitive(context, "نام کاربری", fields.username)
-                            status = "نام کاربری رونوشت شد."
-                        }) { Text("رونوشت نام کاربری") }
+                            copySensitive(context, tr("نام کاربری"), fields.username)
+                            status = tr("نام کاربری رونوشت شد.")
+                        }) { Text(tr("رونوشت نام کاربری")) }
                     }
                     if (fields.hasPassword) {
                         TextButton(onClick = {
-                            copySensitive(context, "گذرواژه", fields.password)
-                            status = "گذرواژه رونوشت شد."
-                        }) { Text("رونوشت رمز عبور") }
+                            copySensitive(context, tr("گذرواژه"), fields.password)
+                            status = tr("گذرواژه رونوشت شد.")
+                        }) { Text(tr("رونوشت رمز عبور")) }
                     }
                 }
             } else {
@@ -127,15 +128,15 @@ fun CredentialCard(fields: CredentialFields, modifier: Modifier = Modifier) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (fields.hasUsername) {
                         TextButton(onClick = {
-                            copySensitive(context, "نام کاربری", fields.username)
-                            status = "نام کاربری رونوشت شد."
-                        }) { Text("رونوشت نام کاربری") }
+                            copySensitive(context, tr("نام کاربری"), fields.username)
+                            status = tr("نام کاربری رونوشت شد.")
+                        }) { Text(tr("رونوشت نام کاربری")) }
                     }
                     if (fields.hasPassword) {
                         TextButton(onClick = {
-                            copySensitive(context, "گذرواژه", fields.password)
-                            status = "گذرواژه رونوشت شد."
-                        }) { Text("رونوشت رمز عبور") }
+                            copySensitive(context, tr("گذرواژه"), fields.password)
+                            status = tr("گذرواژه رونوشت شد.")
+                        }) { Text(tr("رونوشت رمز عبور")) }
                     }
                 }
             }

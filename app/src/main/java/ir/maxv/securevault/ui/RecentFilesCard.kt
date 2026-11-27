@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import ir.maxv.securevault.core.Labels
 import ir.maxv.securevault.data.RecentItem
+import ir.maxv.securevault.core.tr
 
 /**
  * «اخیراً باز شده» — the way back to the handful of files that are actually used.
@@ -60,7 +61,7 @@ fun RecentFilesCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("اخیراً باز شده", style = MaterialTheme.typography.titleMedium)
+                Text(tr("اخیراً باز شده"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.weight(1f))
                 Text(
                     "${items.size}",
@@ -75,13 +76,13 @@ fun RecentFilesCard(
 
             if (hidden > 0 || expanded) {
                 TextButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "کمتر" else "$hidden فایل قدیمی‌تر")
+                    Text(if (expanded) tr("کمتر") else tr("%s فایل قدیمی‌تر").format(hidden))
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "فقط روی همین گوشی نگه داشته می‌شود و در والت نوشته نمی‌شود.",
+                    tr("فقط روی همین گوشی نگه داشته می‌شود و در والت نوشته نمی‌شود."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -93,7 +94,7 @@ fun RecentFilesCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("پاک کردن")
+                    Text(tr("پاک کردن"))
                 }
             }
         }
@@ -121,7 +122,7 @@ private fun RecentRow(item: RecentItem, onClick: () -> Unit) {
                     Spacer(Modifier.width(6.dp))
                     Icon(
                         Icons.Filled.Lock,
-                        contentDescription = "محرمانه",
+                        contentDescription = tr("محرمانه"),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(13.dp),
                     )
@@ -129,12 +130,12 @@ private fun RecentRow(item: RecentItem, onClick: () -> Unit) {
             }
             Text(
                 buildString {
-                    append(if (item.parent.isEmpty()) "خانه" else item.parent)
+                    append(if (item.parent.isEmpty()) tr("خانه") else item.parent)
                     append(" · ")
                     append(relativeTime(item.openedAt))
                     if (item.opens > 1) {
                         append(" · ")
-                        append("${item.opens} بار")
+                        append(tr("%s بار").format(item.opens))
                     }
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -146,7 +147,7 @@ private fun RecentRow(item: RecentItem, onClick: () -> Unit) {
             Spacer(Modifier.width(6.dp))
             Icon(
                 Icons.Filled.Download,
-                contentDescription = "هنوز دریافت نشده",
+                contentDescription = tr("هنوز دریافت نشده"),
                 tint = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(15.dp),
             )

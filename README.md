@@ -65,6 +65,13 @@ of the same one, and its test fixtures are built with the desktop implementation
 * **Fingerprint unlock (optional):** after unlocking once with the password, the vault key can be handed to
   this phone's fingerprint sensor; from then on the login screen opens with a finger, and the password stays
   as a second route. Turning the option off (this device's settings) deletes the record and its key.
+* **Two languages, chosen inside the app:** the interface speaks Persian or English — the settings sheet
+  switches it on the tap and the choice is kept on this device. The vault's own content is never
+  translated: a note reads exactly as it was written, and its direction still follows its own text.
+* **Staying unlocked:** the login screen asks for the password or a finger only after the number of
+  minutes chosen in the settings; set it to zero (the default) and the vault stays unlocked until it is
+  locked from the app. The value is stored on this device and survives a restart, so a short trip to
+  another app does not mean unlocking again.
 * **"Recently opened":** the home screen shows a short list of the files opened on this phone, newest first,
   with "N times" when a file was opened more than once — a shortcut to the files that are actually used. The
   first 5 rows, the rest behind "… older files". The list is stored on this device only (the app's private

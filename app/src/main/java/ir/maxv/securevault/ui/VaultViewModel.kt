@@ -1,13 +1,19 @@
 package ir.maxv.securevault.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import ir.maxv.securevault.data.VaultService
 import ir.maxv.securevault.data.LocalSettings
 import ir.maxv.securevault.data.RecentItem
 import ir.maxv.securevault.data.SearchOutcome
 import ir.maxv.securevault.data.VaultRepository
 import ir.maxv.securevault.data.VaultRow
+import ir.maxv.securevault.data.VaultSession
+import ir.maxv.securevault.core.AppStage
+import ir.maxv.securevault.core.LearningAction
+import ir.maxv.securevault.core.VaultPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,22 +21,35 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.crypto.Cipher
+import ir.maxv.securevault.core.tr
 
 /** Where the unlocked app currently is. */
 sealed class Route {
     data class Folder(val path: String) : Route()
-    data class Note(val path: String, val highlight: String? = null) : Route()
-    data object Search : Route()
-    data object Learning : Route()
+    data class Note(
+        val path: String,
+        val highlight: String? = null,
+        /** Open straight into the editor (a note that was just created has nothing to read). */
+        val edit: Boolean = false,
+    ) : Route()
+    data class Search(
+        /** Opened from the notification: focus the query field so he can just type. */
+        val focus: Boolean = false,
+    ) : Route()
+    data object Recent : Route()
+    data object Folders : Route()
+    /** [focus] is the card the learning reminder named, so the screen can land on it. */
+    data class Learning(val focus: String? = null) : Route()
 }
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
-    val repository = VaultRepository(application)
+    /** The process-wide repository: the download service updates the same state the UI reads. */
+    val repository = VaultRepository.shared(application)
 
     val state = repository.state
 
-    private val _routes = MutableStateFlow<Route>(Route.Folder(""))
+    private val _routes = MutableStateFlow<Route>(Route.Recent)
     val routes: StateFlow<Route> = _routes.asStateFlow()
 
     private val _search = MutableStateFlow<SearchOutcome?>(null)
@@ -40,6 +59,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
 
     private val _note = MutableStateFlow<NoteView?>(null)
+    private val _saving = MutableStateFlow(false)
+    private val _pendingNote = MutableStateFlow<String?>(null)
+    private val _pendingSearch = MutableStateFlow(false)
     val note: StateFlow<NoteView?> = _note.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null)
@@ -48,6 +70,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /** Set when the user taps an image whose blob is not on the device yet. */
     private val _pendingImage = MutableStateFlow<String?>(null)
     val pendingImage: StateFlow<String?> = _pendingImage.asStateFlow()
+
+    /** Bumped after every learning action: the learning screen re-reads the schedule on it. */
+    private val _learningRev = MutableStateFlow(0)
+    val learningRev: StateFlow<Int> = _learningRev.asStateFlow()
 
     /** A pending fingerprint prompt the UI must run (the prompt needs an Activity). */
     private val _biometricRequest = MutableStateFlow<BiometricRequest?>(null)
@@ -59,6 +85,50 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastOpenedPath: String? = null
     private var lastOpenedAt: Long = 0L
+
+    // ── autofill picker ──────────────────────────────────────────────────────────
+    /** The host the picker is open for (set from the fill request), or null when it is closed. */
+    private val _autofillHost = MutableStateFlow<String?>(null)
+    val autofillHost: StateFlow<String?> = _autofillHost.asStateFlow()
+
+    private val _autofillOptions = MutableStateFlow<List<VaultSession.AutofillEntry>>(emptyList())
+    val autofillOptions: StateFlow<List<VaultSession.AutofillEntry>> = _autofillOptions.asStateFlow()
+
+    private val _autofillResult = MutableStateFlow<AutofillResult?>(null)
+    val autofillResult: StateFlow<AutofillResult?> = _autofillResult.asStateFlow()
+
+    /** How the picker ended; the activity turns a pick into the fill the system asked for. */
+    sealed interface AutofillResult {
+        data class Picked(val entry: VaultSession.AutofillEntry) : AutofillResult
+        data object Cancelled : AutofillResult
+    }
+
+    fun startAutofillPick(host: String) {
+        _autofillHost.value = host
+        refreshAutofillOptions()
+    }
+
+    /** Re-read the candidates (cheap when the session is open, empty while it is locked). */
+    fun refreshAutofillOptions() {
+        val host = _autofillHost.value ?: return
+        _autofillOptions.value = repository.autofillCandidates(host, limit = 20)
+    }
+
+    fun pickAutofill(entry: VaultSession.AutofillEntry) {
+        _autofillResult.value = AutofillResult.Picked(entry)
+        _autofillHost.value = null
+    }
+
+    fun cancelAutofill() {
+        _autofillResult.value = AutofillResult.Cancelled
+        _autofillHost.value = null
+        _autofillOptions.value = emptyList()
+    }
+
+    fun clearAutofillResult() {
+        _autofillResult.value = null
+    }
+
 
     /** What the prompt is for. */
     enum class BiometricMode { UNLOCK, ENABLE }
@@ -109,18 +179,52 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         refreshRecents()
     }
 
-    fun downloadEverything() = viewModelScope.launch {
-        _message.value = repository.downloadEverything()
-        refreshOpenNote()
-        refreshRecents()
+    /**
+     * Download the rest of the vault inside the background service, so minimising the app (or the
+     * screen sleeping) does not stop it. Progress arrives through [state]; the notification shows
+     * it too.
+     */
+    fun downloadEverything() {
+        val app = getApplication<Application>()
+        if (repository.hasLocalVault() && state.value.info?.remainingFiles == 0) {
+            _message.value = tr("همهٔ فایل‌ها روی این گوشی است.")
+            return
+        }
+        VaultService.download(app)
+        _message.value = tr("دریافت در پس‌زمینه ادامه دارد — پیشرفتش را از نوار اعلان ببین.")
+    }
+
+    fun stopDownload() {
+        VaultService.stopDownload(getApplication())
+        _message.value = tr("درخواست توقف ثبت شد.")
     }
 
     fun unlock(password: String) = viewModelScope.launch {
         val ok = repository.unlock(password)
-        if (ok) {
-            _routes.value = Route.Folder("")
-            _search.value = null
-            refreshRecents()
+        if (ok) afterUnlock()
+    }
+
+    /**
+     * Where to land once the vault opens.
+     *
+     * The pending targets are applied **here**, not from a `LaunchedEffect`: the stage turns
+     * UNLOCKED inside the repository, so a UI effect can run before this coroutine resumes, and the
+     * plain `Route.Recent` it sets afterwards would wipe the screen the notification asked for.
+     */
+    private fun afterUnlock() {
+        _search.value = null
+        refreshRecents()
+        val learning = _pendingLearning.value
+        val note = _pendingNote.value
+        val search = _pendingSearch.value
+        _pendingLearning.value = null
+        _pendingNote.value = null
+        _pendingSearch.value = false
+        when {
+            learning != null -> _routes.value = learning
+            note != null -> openNote(note, edit = true)
+            search -> openSearch(focus = true)
+            else -> _routes.value = Route.Recent
         }
     }
 
@@ -146,16 +250,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun requestBiometricUnlock() = viewModelScope.launch {
         val cipher = withContext(Dispatchers.IO) { repository.biometricDecryptCipher() }
         if (cipher == null) {
-            _message.value = "کلید اثر انگشت روی این دستگاه در دسترس نیست؛ با گذرواژه باز کن."
+            _message.value = tr("کلید اثر انگشت روی این دستگاه در دسترس نیست؛ با گذرواژه باز کن.")
             repository.refreshBiometric()
             return@launch
         }
         _biometricRequest.value = BiometricRequest(
             cipher = cipher,
             mode = BiometricMode.UNLOCK,
-            title = "گشودن گنجینه",
-            subtitle = "اثر انگشتت را روی حسگر بگذار",
-            negative = "گذرواژه",
+            title = tr("گشودن گنجینه"),
+            subtitle = tr("اثر انگشتت را روی حسگر بگذار"),
+            negative = tr("گذرواژه"),
         )
     }
 
@@ -164,16 +268,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         repository.dismissBiometricOffer()
         val cipher = withContext(Dispatchers.IO) { repository.biometricEncryptCipher() }
         if (cipher == null) {
-            _message.value = "حسگر اثر انگشت در دسترس نیست یا اثری ثبت نشده است."
+            _message.value = tr("حسگر اثر انگشت در دسترس نیست یا اثری ثبت نشده است.")
             repository.refreshBiometric()
             return@launch
         }
         _biometricRequest.value = BiometricRequest(
             cipher = cipher,
             mode = BiometricMode.ENABLE,
-            title = "گشودن با اثر انگشت",
-            subtitle = "برای مهر کردن کلید گنجینه، اثر انگشتت را بگذار",
-            negative = "بی‌خیال",
+            title = tr("گشودن با اثر انگشت"),
+            subtitle = tr("برای مهر کردن کلید گنجینه، اثر انگشتت را بگذار"),
+            negative = tr("بی‌خیال"),
         )
     }
 
@@ -192,16 +296,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             is BiometricOutcome.Unlocked -> when (request.mode) {
                 BiometricMode.UNLOCK -> {
                     val ok = repository.unlockWithBiometric(outcome.cipher)
-                    if (ok) {
-                        _routes.value = Route.Folder("")
-                        _search.value = null
-                        refreshRecents()
-                    }
+                    if (ok) afterUnlock()
                 }
 
                 BiometricMode.ENABLE -> {
                     val ok = repository.enableBiometric(outcome.cipher)
-                    _message.value = if (ok) "از این پس می‌توانی گنجینه را با اثر انگشت باز کنی." else null
+                    _message.value = if (ok) tr("از این پس می‌توانی گنجینه را با اثر انگشت باز کنی.") else null
                 }
             }
         }
@@ -219,23 +319,32 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _routes.value = Route.Folder(path)
     }
 
-    fun openSearch() {
-        _routes.value = Route.Search
+    fun openSearch(focus: Boolean = false) {
+        _routes.value = Route.Search(focus)
     }
 
     /** The learning cycle. Reading is not recorded here: the phone is read-only by design. */
-    fun openLearning() {
-        _routes.value = Route.Learning
+    fun openRecents() {
+        _routes.value = Route.Recent
+        refreshRecents()
     }
 
-    fun openNote(path: String, highlight: String? = null) {
+    fun openFolders() {
+        _routes.value = Route.Folders
+    }
+
+    fun openLearning(focus: String? = null) {
+        _routes.value = Route.Learning(focus)
+    }
+
+    fun openNote(path: String, highlight: String? = null, edit: Boolean = false) {
         val row = repository.row(path)
         if (row == null) {
-            _message.value = "یادداشت پیدا نشد: $path"
+            _message.value = tr("یادداشت پیدا نشد: %s").format(path)
             return
         }
         rememberOpened(row.path)
-        _routes.value = Route.Note(path, highlight)
+        _routes.value = Route.Note(path, highlight, edit)
         loadNote(row, reveal = !row.isSecret)
     }
 
@@ -270,35 +379,172 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Create a note next to the one being read (or in the folder being browsed) and open its editor.
+     */
+    fun newNote() {
+        val folder = when (val current = _routes.value) {
+            is Route.Folder -> current.path
+            is Route.Note -> ir.maxv.securevault.core.VaultPaths.parentOf(current.path)
+            // The folders page has no "current folder": write where the last note was, like the
+            // notification action does, and fall back to the root.
+            else -> repository.lastNoteFolder()
+        }
+        viewModelScope.launch {
+            val row = repository.createNote(folder)
+            if (row == null) {
+                _message.value = tr("ساخت یادداشت ناموفق بود — والت قفل است.")
+            } else {
+                _routes.value = Route.Note(row.path, edit = true)
+                loadNote(row, reveal = true)
+            }
+        }
+    }
+
+    /** A standard credential entry, created from a small form and opened for filling in. */
+    fun newCredential(
+        site: String,
+        category: String,
+        username: String,
+        password: String,
+        url: String,
+        otp: String,
+    ) {
+        viewModelScope.launch {
+            val row = repository.createCredential(site, category, username, password, url, otp)
+            if (row == null) {
+                _message.value = tr("ساخت فایل رمز ناموفق بود — والت قفل است.")
+            } else {
+                _routes.value = Route.Note(row.path, edit = true)
+                loadNote(row, reveal = true)
+            }
+        }
+    }
+
+    /**
+     * A target a notification asked for while the vault was locked. `afterUnlock()` applies it.
+     *
+     * Deciding here instead of in a `LaunchedEffect` is deliberate: the stage turns UNLOCKED inside
+     * the repository, so a UI effect can run *before* the unlock coroutine resumes and its own
+     * `Route.Recent` then wipes the screen the notification asked for.
+     */
+    private val _pendingLearning = MutableStateFlow<Route.Learning?>(null)
+
+    fun learningFromNotification(path: String?) {
+        val target = Route.Learning(path)
+        if (unlocked()) _routes.value = target else _pendingLearning.value = target
+    }
+
+    fun searchFromNotification() {
+        if (unlocked()) openSearch(focus = true) else _pendingSearch.value = true
+    }
+
+    fun openNoteFromNotification(path: String) {
+        if (unlocked()) openNote(path, edit = true) else _pendingNote.value = path
+    }
+
+    private fun unlocked(): Boolean = state.value.stage == AppStage.UNLOCKED
+
+    /**
+     * Apply a review action on the learning screen and re-read the schedule.
+     *
+     * [learningRev] is bumped so the screen's `remember` key changes: the card that was just reviewed
+     * must leave the due list without a sync.
+     */
+    fun learning(row: VaultRow, action: LearningAction) = viewModelScope.launch {
+        val message = try {
+            repository.learning(row, action)
+        } catch (e: Exception) {
+            tr("ثبت نشد: %s").format(e.message)
+        }
+        _message.value = message ?: tr("ذخیره نشد — والت قفل است.")
+        _learningRev.value += 1
+    }
+
+    /** Whether a save is in flight (the editor disables its button). */
+    val saving: StateFlow<Boolean> get() = _saving
+
+    /**
+     * Write the open note's raw markdown into [uri] (the file the system's save dialog handed back).
+     *
+     * The text is already decrypted in [note]; nothing new is read from the vault, and a secret note
+     * can only be exported after it was revealed.
+     */
+    fun exportNote(uri: Uri) = viewModelScope.launch {
+        val open = _note.value ?: return@launch
+        val text = open.text ?: return@launch
+        _message.value = try {
+            withContext(Dispatchers.IO) {
+                val stream = getApplication<Application>().contentResolver.openOutputStream(uri)
+                    ?: error(tr("مقصد باز نشد"))
+                stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            }
+            tr("ذخیره شد: %s").format(VaultPaths.nameOf(open.row.path))
+        } catch (e: Exception) {
+            tr("ذخیره نشد: %s").format(e.message)
+        }
+    }
+
+    /**
+     * Save the edited body and stay on the note, now at the new revision.
+     *
+     * The write seals the content and queues the operation inside the vault, so a failed save is
+     * reported instead of leaving the screen claiming success.
+     */
+    fun saveNote(text: String, title: String? = null) = viewModelScope.launch {
+        val current = _note.value ?: return@launch
+        _saving.value = true
+        try {
+            val row = repository.saveNote(current.row.path, text, title)
+            if (row == null) {
+                _message.value = tr("ذخیره نشد — والت قفل است.")
+            } else {
+                loadNote(row, reveal = true)
+            }
+        } catch (e: Exception) {
+            _message.value = tr("ذخیره نشد: %s").format(e.message)
+        } finally {
+            _saving.value = false
+        }
+    }
+
     fun back() {
         val current = _routes.value
         _routes.value = when (current) {
             is Route.Note -> Route.Folder(ir.maxv.securevault.core.VaultPaths.parentOf(current.path))
             is Route.Search -> Route.Folder("")
+            Route.Recent -> Route.Folder("")
+            Route.Folders -> Route.Folder("")
             is Route.Learning -> Route.Folder("")
-            is Route.Folder -> if (current.path.isEmpty()) current else Route.Folder(
+            is Route.Folder -> if (current.path.isEmpty()) Route.Recent else Route.Folder(
                 ir.maxv.securevault.core.VaultPaths.parentOf(current.path)
             )
         }
     }
 
-    fun atRoot(): Boolean = (_routes.value as? Route.Folder)?.path?.isEmpty() ?: false
+    /** True on the app's home screen (the recents page) — the one place back means "leave". */
+    fun atRoot(): Boolean = _routes.value is Route.Recent
 
     // ── note reading ──────────────────────────────────────────────────────────────
     private fun loadNote(row: VaultRow, reveal: Boolean) = viewModelScope.launch {
-        if (!reveal && row.isSecret) {
-            _note.value = NoteView(row, null, null, emptyList(), locked = true, error = null)
+        var target = row
+        if (!target.isDir && target.blobId == null) {
+            // A note op blanked this row's blob id in an older build; the put op still has it.
+            target = repository.repairRow(target.path) ?: target
+        }
+        if (!reveal && target.isSecret) {
+            _note.value = NoteView(target, null, null, emptyList(), locked = true, error = null)
             return@launch
         }
-        if (!repository.isDownloaded(row)) {
-            val ok = repository.downloadRow(row)
+        if (!repository.isDownloaded(target)) {
+            val ok = repository.downloadRow(target)
             if (!ok) {
-                _note.value = NoteView(row, null, null, emptyList(), locked = false, error = "دریافت فایل ناموفق بود.")
+                _note.value = NoteView(target, null, null, emptyList(), locked = false, error = tr("دریافت فایل ناموفق بود."))
                 return@launch
             }
         }
         try {
-            val content = repository.readNote(row)
+            val content = repository.readNote(target)
             _note.value = NoteView(
                 row = content.row,
                 text = content.text,
@@ -308,7 +554,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 error = null,
             )
         } catch (e: Exception) {
-            _note.value = NoteView(row, null, null, emptyList(), locked = false, error = e.message ?: "خطای ناشناخته")
+            _note.value = NoteView(target, null, null, emptyList(), locked = false, error = e.message ?: tr("خطای ناشناخته"))
         }
     }
 
@@ -346,11 +592,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun requestImage(url: String) = viewModelScope.launch {
         val row = repository.attachmentRow(url)
         if (row == null) {
-            _message.value = "این تصویر در والت پیدا نشد."
+            _message.value = tr("این تصویر در والت پیدا نشد.")
             return@launch
         }
         val ok = repository.downloadRow(row)
-        _message.value = if (ok) "تصویر دریافت شد." else "دریافت تصویر ناموفق بود."
+        _message.value = if (ok) tr("تصویر دریافت شد.") else tr("دریافت تصویر ناموفق بود.")
         refreshOpenNote()
     }
 

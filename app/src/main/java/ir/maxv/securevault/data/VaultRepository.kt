@@ -4,13 +4,19 @@ import android.content.Context
 import android.util.Log
 import ir.maxv.securevault.core.AppStage
 import ir.maxv.securevault.core.BiometricRecord
+import ir.maxv.securevault.core.DownloadSummary
+import ir.maxv.securevault.core.AppLang
 import ir.maxv.securevault.core.KdfUnavailable
+import ir.maxv.securevault.core.Lang
+import ir.maxv.securevault.core.Learning
+import ir.maxv.securevault.core.LearningAction
 import ir.maxv.securevault.core.KeyDerivation
 import ir.maxv.securevault.core.RecentList
 import ir.maxv.securevault.core.S3Config
 import ir.maxv.securevault.core.StageLogic
 import ir.maxv.securevault.core.SyncState
 import ir.maxv.securevault.core.VaultMeta
+import ir.maxv.securevault.core.CredentialTemplate
 import ir.maxv.securevault.core.VaultPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import javax.crypto.Cipher
+import ir.maxv.securevault.core.tr
 
 /** Which surface the app should show. */
 /** Everything the UI wants to know about the local mirror and its vault. */
@@ -39,7 +46,16 @@ data class VaultInfo(
     val localBytes: Long,
     val lastSyncAt: Long,
     val syncPrefix: String,
-)
+    /** Every file the vault has whose content lives in a blob (notes and attachments). */
+    val files: Int = 0,
+    /** How many of [files] are on this device, whole. */
+    val downloadedFiles: Int = 0,
+    /** Bytes still to fetch (0 when everything is here). */
+    val remainingBytes: Long = 0,
+) {
+    /** Files still missing on this device. */
+    val remainingFiles: Int get() = (files - downloadedFiles).coerceAtLeast(0)
+}
 
 data class AppState(
     val stage: AppStage = AppStage.SETUP,
@@ -76,6 +92,8 @@ data class RecentItem(
  */
 class VaultRepository(private val context: Context) {
 
+
+
     /**
      * Deliberately sparse: one line per meaningful event (a failed request with the provider's own
      * error code, a finished sync, a refused unlock). No per-file chatter — `adb logcat -s SecureVault`
@@ -96,14 +114,55 @@ class VaultRepository(private val context: Context) {
     private var session: VaultSession? = null
     private var backgroundedAt: Long = 0L
 
-    /** Minutes the vault may stay unlocked in the background before it locks itself. */
-    var autoLockMinutes: Int = 10
+    /** True while the key is in memory: autofill may read the vault only then. */
+    val isUnlocked: Boolean get() = session != null
+
+    /**
+     * The logins to offer for [host] (best match first), or an empty list while locked.
+     *
+     * Synchronous on purpose: the autofill framework wants an answer inside one call, and reading a
+     * handful of small entries from an already-open session takes milliseconds.
+     */
+    fun autofillCandidates(host: String, limit: Int = 5): List<VaultSession.AutofillEntry> =
+        try {
+            session?.autofillMatches(host, limit) ?: emptyList()
+        } catch (e: Exception) {
+            warn("autofill: lookup failed ${e.javaClass.simpleName}")
+            emptyList()
+        }
+
+    /** With no page host to match (a native app), offer what he used most recently instead. */
+    fun recentCredentials(limit: Int = 20): List<VaultSession.AutofillEntry> =
+        try {
+            session?.recentCredentials(limit) ?: emptyList()
+        } catch (e: Exception) {
+            warn("autofill: recent lookup failed ${e.javaClass.simpleName}")
+            emptyList()
+        }
+
+    /** Set by [requestDownloadStop]; the download loop reads it between files. */
+    @Volatile
+    private var cancelRequested: Boolean = false
+
+    /** Minutes the vault may stay unlocked in the background; 0 means it never locks itself. */
+    private val autoLockMinutes: Int get() = _state.value.settings.autoLockMinutes
+
+    /** The language belongs to the whole process, so it is applied wherever the settings change. */
+    private fun applyLanguage(settings: LocalSettings) {
+        Lang.current = AppLang.of(settings.lang)
+    }
 
     // ── setup ─────────────────────────────────────────────────────────────────────
     fun bootstrap() {
         val settings = mirror.loadSettings()
+        applyLanguage(settings)
         val hasCreds = mirror.loadCredentials() != null
-        val stage = StageLogic.stage(hasVaultMetadata = mirror.hasMetadata(), hasOpenSession = false)
+        // A fresh activity (a notification tap with CLEAR_TOP, a resurrected process) must not report
+        // the still-open vault as locked: the session is the process's, not the activity's.
+        val stage = StageLogic.stage(
+            hasVaultMetadata = mirror.hasMetadata(),
+            hasOpenSession = session != null,
+        )
         _state.value = _state.value.copy(
             stage = stage,
             settings = settings,
@@ -126,7 +185,7 @@ class VaultRepository(private val context: Context) {
             warn("biometric record invalidated by the system (fingerprints changed) — dropping it")
             biometric.clear()
             status = biometric.state()
-            setError("کلید اثر انگشت با تغییر اثر انگشت‌های دستگاه باطل شد؛ یک‌بار با گذرواژه باز کن و دوباره فعال کن.")
+            setError(tr("کلید اثر انگشت با تغییر اثر انگشت‌های دستگاه باطل شد؛ یک‌بار با گذرواژه باز کن و دوباره فعال کن."))
         }
         _state.value = _state.value.copy(
             biometric = status,
@@ -153,6 +212,7 @@ class VaultRepository(private val context: Context) {
 
     fun saveSetup(settings: LocalSettings, accessKey: String?, secretKey: String?) {
         mirror.saveSettings(settings)
+        applyLanguage(settings)
         if (!accessKey.isNullOrBlank() && !secretKey.isNullOrBlank()) {
             mirror.saveCredentials(accessKey, secretKey)
         }
@@ -165,6 +225,7 @@ class VaultRepository(private val context: Context) {
 
     fun updateSettings(settings: LocalSettings) {
         mirror.saveSettings(settings)
+        applyLanguage(settings)
         _state.value = _state.value.copy(settings = settings)
     }
 
@@ -186,15 +247,15 @@ class VaultRepository(private val context: Context) {
 
     suspend fun testConnection(): String = withContext(Dispatchers.IO) {
         val config = config()
-            ?: return@withContext "اطلاعات اتصال کامل نیست یا کلیدها ذخیره نشده‌اند.".also { setError(it) }
+            ?: return@withContext tr("اطلاعات اتصال کامل نیست یا کلیدها ذخیره نشده‌اند.").also { setError(it) }
         try {
             val count = SyncEngine(mirror, config, log = ::warn).testConnection()
-            val message = "اتصال برقرار شد — $count شیء در مسیر مخزن."
+            val message = tr("اتصال برقرار شد — %s شیء در مسیر مخزن.").format(count)
             note(message)
             setError(null)
             message
         } catch (e: Exception) {
-            val message = "اتصال ناموفق: ${e.message ?: e.javaClass.simpleName}"
+            val message = tr("اتصال ناموفق: %s").format(e.message ?: e.javaClass.simpleName)
             warn("testConnection: $message")
             setError(message)
             message
@@ -205,10 +266,28 @@ class VaultRepository(private val context: Context) {
     suspend fun sync(prefetch: Boolean = true): String = mutex.withLock {
         withContext(Dispatchers.IO) {
             val existingMeta = readLocalMeta()
-            val config = config(existingMeta) ?: return@withContext "کلیدهای S3 ذخیره نشده است."
+            val config = config(existingMeta) ?: return@withContext tr("کلیدهای S3 ذخیره نشده است.")
             val engine = SyncEngine(mirror, config, log = ::warn)
             val state = mirror.loadState()
-            setBusy("همگام‌سازی فهرست…")
+            // A vault in multi-device mode has no fresh `meta.sqlite` to mirror: its changes live in
+            // the operation log. One listing tells us which mode the bucket is in, and it is the same
+            // listing the pull needs.
+            val ops = try {
+                JournalSync(
+                    mirror,
+                    config,
+                    JournalStore.clientId(context, existingMeta?.vaultId ?: ""),
+                    existingMeta?.vaultId ?: "",
+                    log = ::warn,
+                ).listOps()
+            } catch (e: Exception) {
+                warn("journal: listing failed, keeping the last known mode: ${e.message}")
+                null
+            }
+            if (!ops.isNullOrEmpty()) {
+                return@withContext journalSync(config, existingMeta, ops)
+            }
+            setBusy(tr("همگام‌سازی فهرست…"))
             try {
                 val (meta, metaResult) = engine.syncMetadata(state) { p -> setProgress(p) }
                 mirror.saveState(state)
@@ -245,43 +324,178 @@ class VaultRepository(private val context: Context) {
                 setProgress(null)
                 syncStage()
                 note("sync done: downloaded=${result.downloaded} deleted=${result.deleted} bytes=${result.bytes} failed=${result.failed}")
-                "همگام شد — ${result.downloaded} فایل دریافت، ${result.bytes / 1024} کیلوبایت"
+                tr("همگام شد — %s فایل دریافت، %s کیلوبایت").format(result.downloaded, result.bytes / 1024)
             } catch (e: Exception) {
                 setBusy(null)
                 setProgress(null)
                 warn("sync failed: ${e.javaClass.simpleName}: ${e.message}")
-                setError("همگام‌سازی ناموفق: ${e.message ?: e.javaClass.simpleName}")
-                "همگام‌سازی ناموفق: ${e.message ?: e.javaClass.simpleName}"
+                setError(tr("همگام‌سازی ناموفق: %s").format(e.message ?: e.javaClass.simpleName))
+                tr("همگام‌سازی ناموفق: %s").format(e.message ?: e.javaClass.simpleName)
             }
         }
     }
 
-    /** Download every normal blob (notes and attachments). */
-    suspend fun downloadEverything(): String = mutex.withLock {
+    /**
+     * Sync a vault that is in multi-device (journal) mode: adopt a reader snapshot when the desktop
+     * published a newer one, apply every operation this device has not seen, then publish ours.
+     *
+     * The engine writes into the *live* metadata database while a vault is unlocked — the session
+     * keeps its own working copy and flushes it to the mirror on every write, so writing to the
+     * mirror file here would either be overwritten or ignored.
+     */
+    private fun journalSync(
+        config: S3Config,
+        meta: VaultMeta?,
+        ops: Map<String, List<Int>>,
+    ): String {
+        val vaultId = meta?.vaultId ?: ""
+        val engine = JournalSync(
+            mirror,
+            config,
+            JournalStore.clientId(context, vaultId),
+            vaultId,
+            log = ::warn,
+        )
+        setBusy(tr("همگام‌سازی چنددستگاهی…"))
+        setProgress(null)
+        val state = mirror.loadState()
+        return try {
+            // 1. The base. A client can only apply the log on top of a snapshot that already
+            //    contains the operations published before it. A database that has never seen an
+            //    operation (fresh install, or a mirror that arrived before this build) *is* such a
+            //    snapshot, so its cursors are seeded from its own `journal_out`; a newer snapshot
+            //    from the desktop replaces it outright — but only while this device has no
+            //    unpublished operations, because replacing `meta.sqlite` takes that queue with it.
+            val (unpublished, seen) = if (mirror.exists(VaultPaths.META_DB)) {
+                withMetaDb(persist = false) { db ->
+                    JournalDb.unpublished(db) to JournalDb.journalSeen(db)
+                }
+            } else {
+                // A mirror without `meta.sqlite` (a fresh install, or one an interrupted write
+                // emptied) has no base at all: the only way into the vault is the reader snapshot.
+                0 to 0
+            }
+            val missing = !mirror.exists(VaultPaths.META_DB)
+            var adopted = false
+            if (unpublished == 0 && (missing || seen == 0 || engine.snapshotIsNewer(state))) {
+                val files = engine.downloadSnapshot(state)
+                mirror.saveState(state)
+                session?.reload()
+                readLocalMeta()?.let { adoptCoordinates(it) }
+                adopted = true
+                note("journal: adopted reader snapshot ($files files)")
+            }
+            // 2. Apply what is new, then publish what this device queued.
+            val (pulled, pushed) = withMetaDb { db ->
+                // A snapshot already contains every op it published, so its cursors have to be
+                // seeded *whenever one was adopted* — not only when the ledger is empty: the
+                // desktop's own snapshot also carries the ops it received from other clients, which
+                // made the old test skip seeding and replay (as fake conflicts) what was baked in.
+                if (adopted || JournalDb.journalSeen(db) == 0) {
+                    val seeded = JournalDb.seedSnapshotCursors(db)
+                    note("journal: seeded $seeded client cursors from the local snapshot")
+                }
+                val pull = engine.pull(db, ops) { done, total ->
+                    setProgress(SyncProgress("ops", done, total))
+                }
+                val push = engine.push(db)
+                pull to push
+            }
+            setBusy(null)
+            setProgress(null)
+            refreshInfo()
+            syncStage()
+            val conflictNote = if (pulled.conflicts > 0) {
+                " · " + tr("%s تعارض").format(pulled.conflicts)
+            } else ""
+            val gapNote = if (pulled.gap != null) {
+                " · " + tr("ادامه در همگام‌سازی بعدی")
+            } else ""
+            note(
+                "journal sync done: applied=${pulled.applied} pushed=${pushed.pushed} " +
+                    "conflicts=${pulled.conflicts} gap=${pulled.gap} more=${pulled.more}"
+            )
+            tr("همگام شد — %s تغییر، %s فایل، %s کیلوبایت")
+                .format(pulled.applied, pulled.downloaded, pulled.bytes / 1024) +
+                conflictNote + gapNote
+        } catch (e: Exception) {
+            setBusy(null)
+            setProgress(null)
+            warn("journal sync failed: ${e.javaClass.simpleName}: ${e.message}")
+            setError(tr("همگام‌سازی ناموفق: %s").format(e.message ?: e.javaClass.simpleName))
+            tr("همگام‌سازی ناموفق: %s").format(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Run [block] against the authoritative metadata database.
+     *
+     * While unlocked that is the session's working copy (flushed back to the mirror afterwards);
+     * while locked it is the mirror file itself, opened for this run and closed again.
+     */
+    private inline fun <T> withMetaDb(
+        persist: Boolean = true,
+        block: (android.database.sqlite.SQLiteDatabase) -> T,
+    ): T {
+        val active = session
+        if (active != null) {
+            val db = active.metaDatabase()
+            // The phone wrote into this copy before the journal tables could travel in it.
+            JournalStore.ensureSchema(db)
+            return try {
+                block(db)
+            } finally {
+                if (persist) active.commitExternalChanges()
+            }
+        }
+        val db = JournalDb.open(mirror)
+        return try {
+            block(db)
+        } finally {
+            db.close()
+        }
+    }
+
+    /** Download every normal blob (notes and attachments). Runs from the UI or a service. */
+    suspend fun downloadEverything(
+        onProgress: ((SyncProgress) -> Unit)? = null,
+    ): String = mutex.withLock {
         withContext(Dispatchers.IO) {
-            val rows = localRows(readLocalMeta()) ?: return@withContext "ابتدا یک‌بار همگام‌سازی کن."
-            val config = config(readLocalMeta()) ?: return@withContext "کلیدهای S3 ذخیره نشده است."
+            val rows = localRows(readLocalMeta()) ?: return@withContext tr("ابتدا یک‌بار همگام‌سازی کن.")
+            val config = config(readLocalMeta()) ?: return@withContext tr("کلیدهای S3 ذخیره نشده است.")
             val engine = SyncEngine(mirror, config, log = ::warn)
             val state = mirror.loadState()
-            setBusy("دریافت همهٔ فایل‌ها…")
+            cancelRequested = false
+            setBusy(tr("دریافت همهٔ فایل‌ها…"))
             return@withContext try {
                 val result = engine.downloadBlobs(
                     rows = rows.filter { !it.isDir && it.blobId != null },
                     state = state,
-                    onProgress = { p -> setProgress(p) },
+                    onProgress = { p -> setProgress(p); onProgress?.invoke(p) },
                     phase = "all",
+                    shouldStop = { cancelRequested },
                 )
                 mirror.saveState(state)
                 setBusy(null)
                 setProgress(null)
                 refreshInfo()
-                "دریافت کامل شد — ${result.downloaded} فایل (${result.bytes / 1024 / 1024} مگابایت)"
+                val tail = if (result.failed.isEmpty()) "" else tr("، %s ناموفق").format(result.failed.size)
+                when {
+                    result.cancelled -> tr("متوقف شد — %s فایل دریافت شد%s").format(result.downloaded, tail)
+                    else -> tr("دریافت کامل شد — %s فایل (%s مگابایت)%s").format(result.downloaded, result.bytes / 1024 / 1024, tail)
+                }
             } catch (e: Exception) {
                 setBusy(null)
                 setProgress(null)
-                "دریافت ناموفق: ${e.message}"
+                refreshInfo()
+                tr("دریافت ناموفق: %s").format(e.message)
             }
         }
+    }
+
+    /** Ask a running [downloadEverything] to stop after the file in flight. */
+    fun requestDownloadStop() {
+        cancelRequested = true
     }
 
     private fun adoptCoordinates(meta: VaultMeta) {
@@ -300,12 +514,12 @@ class VaultRepository(private val context: Context) {
         withContext(Dispatchers.Default) {
             val metaFile = mirror.resolve(VaultPaths.META_FILE)
             if (!metaFile.isFile) {
-                val message = "فایل متادیتا پیدا نشد؛ اول همگام‌سازی کن."
+                val message = tr("فایل متادیتا پیدا نشد؛ اول همگام‌سازی کن.")
                 warn("unlock: $message (${metaFile.absolutePath})")
                 setError(message)
                 return@withContext false
             }
-            setBusy("باز کردن قفل… (Argon2id)")
+            setBusy(tr("باز کردن قفل… (Argon2id)"))
             try {
                 val meta = VaultMeta.parse(metaFile.readText(Charsets.UTF_8))
                 val argon = if (meta.kdf.algo == "argon2id") AndroidArgon2() else null
@@ -315,7 +529,7 @@ class VaultRepository(private val context: Context) {
                     setBusy(null)
                     // Only the fact is logged, never the password or any derived material.
                     warn("unlock: canary mismatch (kdf=${meta.kdf.algo})")
-                    setError("گذرواژه نادرست است.")
+                    setError(tr("گذرواژه نادرست است."))
                     return@withContext false
                 }
                 val active = openSession(meta, key)
@@ -330,12 +544,12 @@ class VaultRepository(private val context: Context) {
             } catch (e: KdfUnavailable) {
                 setBusy(null)
                 warn("unlock: ${e.message}")
-                setError("این والت با الگوریتم پشتیبانی‌نشده ساخته شده است (${e.message}).")
+                setError(tr("این والت با الگوریتم پشتیبانی‌نشده ساخته شده است (%s).").format(e.message))
                 false
             } catch (e: Exception) {
                 setBusy(null)
                 warn("unlock failed: ${e.javaClass.simpleName}: ${e.message}")
-                setError("باز کردن قفل ناموفق: ${e.message ?: e.javaClass.simpleName}")
+                setError(tr("باز کردن قفل ناموفق: %s").format(e.message ?: e.javaClass.simpleName))
                 false
             }
         }
@@ -379,12 +593,12 @@ class VaultRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             val active = session
             if (active == null) {
-                setError("برای فعال‌کردن اثر انگشت، اول گنجینه را با گذرواژه باز کن.")
+                setError(tr("برای فعال‌کردن اثر انگشت، اول گنجینه را با گذرواژه باز کن."))
                 return@withContext false
             }
             val key = active.keyCopy()
             if (key == null) {
-                setError("کلید گنجینه در این نشست پیدا نشد؛ دوباره باز کن.")
+                setError(tr("کلید گنجینه در این نشست پیدا نشد؛ دوباره باز کن."))
                 return@withContext false
             }
             val sealed = try {
@@ -395,7 +609,7 @@ class VaultRepository(private val context: Context) {
             }
             if (!sealed) {
                 warn("biometric: sealing the master key failed")
-                setError("ذخیرهٔ کلید اثر انگشت ناموفق بود.")
+                setError(tr("ذخیرهٔ کلید اثر انگشت ناموفق بود."))
                 return@withContext false
             }
             note("biometric unlock enabled (vault=${active.meta.vaultId.take(8)})")
@@ -416,12 +630,12 @@ class VaultRepository(private val context: Context) {
         withContext(Dispatchers.Default) {
             val metaFile = mirror.resolve(VaultPaths.META_FILE)
             if (!metaFile.isFile) {
-                val message = "فایل متادیتا پیدا نشد؛ اول همگام‌سازی کن."
+                val message = tr("فایل متادیتا پیدا نشد؛ اول همگام‌سازی کن.")
                 warn("biometric unlock: $message")
                 setError(message)
                 return@withContext false
             }
-            setBusy("باز کردن قفل… (اثر انگشت)")
+            setBusy(tr("باز کردن قفل… (اثر انگشت)"))
             try {
                 val meta = VaultMeta.parse(metaFile.readText(Charsets.UTF_8))
                 val record = biometric.read(cipher)
@@ -429,7 +643,7 @@ class VaultRepository(private val context: Context) {
                     setBusy(null)
                     warn("biometric unlock: no readable record")
                     refreshBiometric()
-                    setError("خواندن کلید اثر انگشت ناموفق بود؛ با گذرواژه باز کن.")
+                    setError(tr("خواندن کلید اثر انگشت ناموفق بود؛ با گذرواژه باز کن."))
                     return@withContext false
                 }
                 if (!record.matches(meta)) {
@@ -438,7 +652,7 @@ class VaultRepository(private val context: Context) {
                     setBusy(null)
                     warn("biometric unlock: record does not belong to this vault")
                     refreshBiometric()
-                    setError("کلید اثر انگشت با این گنجینه نمی‌خواند؛ با گذرواژه باز کن.")
+                    setError(tr("کلید اثر انگشت با این گنجینه نمی‌خواند؛ با گذرواژه باز کن."))
                     return@withContext false
                 }
                 val active = openSession(meta, record.masterKey)
@@ -454,7 +668,7 @@ class VaultRepository(private val context: Context) {
             } catch (e: Exception) {
                 setBusy(null)
                 warn("biometric unlock failed: ${e.javaClass.simpleName}: ${e.message}")
-                setError("باز کردن قفل با اثر انگشت ناموفق بود؛ با گذرواژه امتحان کن.")
+                setError(tr("باز کردن قفل با اثر انگشت ناموفق بود؛ با گذرواژه امتحان کن."))
                 false
             }
         }
@@ -475,13 +689,16 @@ class VaultRepository(private val context: Context) {
     fun onForegrounded() {
         if (backgroundedAt == 0L || session == null) return
         val minutes = (System.currentTimeMillis() - backgroundedAt) / 60_000.0
-        if (minutes >= autoLockMinutes) lock()
+        if (autoLockMinutes > 0 && minutes >= autoLockMinutes) lock()
         backgroundedAt = 0L
     }
 
     private fun openSession(meta: VaultMeta, key: ByteArray): VaultSession {
         val active = VaultSession(context, mirror, meta, key, workDir)
         active.open()
+        // The vault lives in the notification bar from the moment it is open: minimising the app
+        // must not mean coming back to a cold start (or a dead download).
+        VaultService.start(context)
         return active
     }
 
@@ -501,6 +718,110 @@ class VaultRepository(private val context: Context) {
     /** The learning cycle as the metadata describes it, split into due and ahead. */
     fun learningCards(now: Long = System.currentTimeMillis()): LearningView =
         activeSession()?.index?.learningCards(now) ?: LearningView(emptyList(), emptyList())
+
+    /**
+     * Apply one review action and report it in one line; `null` when the vault is locked.
+     *
+     * The schedule is plaintext metadata, so this also refreshes the notification bar: whatever is
+     * still due is reminded, and an empty day clears the reminder.
+     */
+    suspend fun learning(row: VaultRow, action: LearningAction): String? =
+        withContext(Dispatchers.IO) {
+            val active = activeSession() ?: return@withContext null
+            val change = active.learning(row, action)
+            refreshInfo()
+            DueReminder.refresh(context)
+            val title = VaultPaths.titleOf(change.path)
+            when {
+                // A finished cycle drops the row exactly like a stop, but it is not the same news.
+                change.stage >= Learning.TOTAL -> tr("«%s»: دورهٔ یادگیری تمام شد.").format(title)
+                change.removed -> tr("«%s» از یادگیری خارج شد.").format(title)
+                else -> tr("ثبت شد؛ کارت بعدی %s").format(dueDate(change.due))
+            }
+        }
+
+    /** A due moment as the plain «YYYY-MM-DD» the desktop's own toast shows. */
+    private fun dueDate(due: Long): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(due))
+
+    /**
+     * Create a new note in [folder] and return its row.
+     *
+     * The name is the first free «یادداشت N» in that folder, so the list reads in creation order and a
+     * second tap never overwrites the first note.
+     */
+    suspend fun createNote(folder: String): VaultRow? = withContext(Dispatchers.IO) {
+        val active = activeSession() ?: return@withContext null
+        val base = if (folder.isBlank()) "" else folder.trimEnd('/') + "/"
+        var index = 1
+        while (active.index.row("${base}یادداشت $index.md") != null) index++
+        val row = active.createNote("${base}یادداشت $index.md")
+        rememberNoteFolder(folder)
+        refreshInfo()
+        row
+    }
+
+    /**
+     * Create a standard credential entry (`/رمزها/...`, sensitivity `secretfile`) and return its row.
+     *
+     * The body is the shared template, so the entry shows up in the credential card and the browser
+     * add-on exactly like a migrated one — no separate "credential format" on the phone.
+     */
+    suspend fun createCredential(
+        site: String,
+        category: String = "",
+        username: String = "",
+        password: String = "",
+        url: String = "",
+        otp: String = "",
+    ): VaultRow? = withContext(Dispatchers.IO) {
+        val active = activeSession() ?: return@withContext null
+        val body = CredentialTemplate.body(site, category, username, password, url, otp)
+        var path = CredentialTemplate.path(site, category)
+        var suffix = 2
+        while (active.index.row(path) != null) {
+            path = CredentialTemplate.path("${site.trim()} (${suffix})", category)
+            suffix++
+        }
+        val row = active.createNote(path, body, sensitivity = "secretfile")
+        refreshInfo()
+        row
+    }
+
+    /** The folder the last note lived in — where the notification's «یادداشت جدید» writes. */
+    fun lastNoteFolder(): String =
+        context.getSharedPreferences(NOTE_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_FOLDER, "")
+            .orEmpty()
+
+    private fun rememberNoteFolder(folder: String) {
+        context.getSharedPreferences(NOTE_PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_LAST_FOLDER, folder).apply()
+    }
+
+    /**
+     * Save an edited note: seal it, index it, queue the operation. Returns the refreshed row, or
+     * `null` when the vault is locked.
+     */
+    suspend fun saveNote(path: String, text: String, newTitle: String? = null): VaultRow? =
+        withContext(Dispatchers.IO) {
+        val active = activeSession() ?: return@withContext null
+        var row = active.index.row(path) ?: return@withContext null
+        val wanted = newTitle?.trim()
+        if (!wanted.isNullOrEmpty() && wanted != VaultPaths.titleOf(row.path)) {
+            val parent = VaultPaths.parentOf(row.path)
+            val name = VaultPaths.nameOf(row.path)
+            val extension = name.substringAfterLast('.', "")
+            val target = (if (parent.isEmpty()) "" else "$parent/") + wanted +
+                (if (extension.isEmpty()) "" else ".$extension")
+            if (active.index.row(target) == null) row = active.renameNote(row, target)
+        }
+        val refreshed = active.saveNote(row, text)
+        rememberNoteFolder(VaultPaths.parentOf(row.path))
+        refreshInfo()
+        note("saved ${row.path} at revision ${refreshed.path}")
+        refreshed
+    }
 
     fun readNote(row: VaultRow): NoteContent = activeSession()?.note(row)
         ?: throw IllegalStateException("vault_locked")
@@ -536,6 +857,41 @@ class VaultRepository(private val context: Context) {
         ok
     }
 
+    /**
+     * Recover a file row whose blob id was blanked by a `note` op (fixed in [JournalIndex]).
+     *
+     * The put op that created the file is still the newest one for that path in the op log; taking
+     * its payload restores the blob id and size without touching the revision (the op was already
+     * applied, so moving the revision here would desync this device). Returns the reloaded row.
+     */
+    suspend fun repairRow(path: String): VaultRow? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            // Two screens can ask for the same note at once; the first repair already fixed it.
+            val current = activeSession()?.index?.row(path)
+            if (current != null && current.blobId != null) return@withContext current
+            val meta = session?.meta ?: readLocalMeta() ?: return@withContext null
+            val config = config(meta) ?: return@withContext null
+            val sync = JournalSync(
+                mirror,
+                config,
+                JournalStore.clientId(context, meta.vaultId),
+                meta.vaultId,
+                log = ::warn,
+            )
+            val op = try {
+                sync.findPut(path)
+            } catch (e: Exception) {
+                warn("repair: ${e.javaClass.simpleName}: ${e.message}")
+                null
+            } ?: return@withContext null
+            val payload = op.optJSONObject("payload") ?: return@withContext null
+            val repaired = withMetaDb(persist = true) { db -> JournalDb.repairRow(db, path, payload) }
+            if (!repaired) return@withContext null
+            note("repair: restored $path")
+            activeSession()?.index?.row(path)
+        }
+    }
+
     suspend fun search(
         query: String,
         titlesOnly: Boolean = false,
@@ -543,7 +899,7 @@ class VaultRepository(private val context: Context) {
     ): SearchOutcome? = withContext(Dispatchers.Default) {
         val active = activeSession() ?: return@withContext null
         active.search(query, titlesOnly, secretsOnly) { done, total ->
-            setProgress(SyncProgress("جست‌وجو", done, total))
+            setProgress(SyncProgress(tr("جست‌وجو"), done, total))
         }.also {
             setProgress(null)
         }
@@ -612,6 +968,7 @@ class VaultRepository(private val context: Context) {
         val indexSize = localRowCount()
         val notesCount = noteRowCount()
         val downloaded = downloadedTextCount()
+        val stats = downloadStats(meta)
         return VaultInfo(
             vaultId = meta.vaultId,
             kdfAlgo = meta.kdf.algo,
@@ -625,6 +982,18 @@ class VaultRepository(private val context: Context) {
             localBytes = mirror.sizeBytes(),
             lastSyncAt = mirror.loadState().lastSyncAt(),
             syncPrefix = meta.sync.prefix.ifBlank { mirror.loadSettings().prefix },
+            files = stats.files,
+            downloadedFiles = stats.downloaded,
+            remainingBytes = stats.remainingBytes,
+        )
+    }
+
+    /** The exact local state: how many files exist, how many are here whole, what is left. */
+    private fun downloadStats(meta: VaultMeta?): DownloadSummary.Summary {
+        val rows = localRows(meta).filter { !it.isDir && it.blobId != null }
+        return DownloadSummary.of(
+            sizes = rows.map { it.size },
+            localLengths = rows.map { row -> mirror.length(VaultPaths.blobPath(row.blobId!!)) },
         )
     }
 
@@ -723,5 +1092,28 @@ class VaultRepository(private val context: Context) {
     companion object {
         /** `adb logcat -s SecureVault` */
         const val TAG = "SecureVault"
+
+        /** One log line from anywhere in the app, under the one tag logcat filters on. */
+        fun log(message: String) {
+            android.util.Log.i(TAG, message)
+        }
+
+        /** Where the notification's «یادداشت جدید» remembers to write. */
+        private const val NOTE_PREFS = "securevault.notes"
+        private const val KEY_LAST_FOLDER = "last_folder"
+
+        @Volatile
+        private var sharedRepo: VaultRepository? = null
+
+        /**
+         * The one repository of this process.
+         *
+         * The download service and the UI must look at the same state — otherwise background
+         * progress is invisible until the screen is recreated.
+         */
+        fun shared(context: Context): VaultRepository =
+            sharedRepo ?: synchronized(this) {
+                sharedRepo ?: VaultRepository(context.applicationContext).also { sharedRepo = it }
+            }
     }
 }
