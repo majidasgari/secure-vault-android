@@ -71,6 +71,9 @@ class JournalIndex {
                 (op.payload["tags"] as? List<*>)?.forEach { tag -> row.tags.add(tag.toString()) }
                 bump(op.path)
             }
+            // "rel" and "icon" live outside the in-memory row (written by the SQLite adapter);
+            // the file row only advances, exactly like the desktop's `_apply_metadata`.
+            "rel", "icon" -> bump(op.path)
             // "learning" lives in its own table; nothing to do to the file row.
             else -> Unit
         }

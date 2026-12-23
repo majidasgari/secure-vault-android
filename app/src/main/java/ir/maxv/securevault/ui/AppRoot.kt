@@ -141,6 +141,10 @@ fun AppRoot(viewModel: VaultViewModel) {
                                 viewModel.openFolders()
                                 drawerScope.launch { drawer.close() }
                             },
+                            onGraph = {
+                                viewModel.openGraph()
+                                drawerScope.launch { drawer.close() }
+                            },
                             onLearning = {
                                 viewModel.openLearning()
                                 drawerScope.launch { drawer.close() }
@@ -207,6 +211,7 @@ fun AppRoot(viewModel: VaultViewModel) {
                                         is Route.Search -> tr("جست‌وجوی لفظی")
                                         Route.Recent -> tr("اخیراً باز شده")
                                         Route.Folders -> tr("پوشه‌ها")
+                                        Route.Graph -> tr("گراف دانش")
                                         is Route.Learning -> tr("یادگیری")
                                     },
                                     maxLines = 1,
@@ -335,6 +340,7 @@ fun AppRoot(viewModel: VaultViewModel) {
                                             onDownload = { viewModel.openNote(currentNote.row.path) },
                                             onExport = viewModel::exportNote,
                                             onSave = { text, title -> viewModel.saveNote(text, title) },
+                                            onOpenRelation = { path -> viewModel.openNote(path) },
                                             saving = saving,
                                             startEditing = current.edit,
                                         )
@@ -361,6 +367,14 @@ fun AppRoot(viewModel: VaultViewModel) {
                                 Route.Folders -> FoldersScreen(
                                     childrenOf = { folder -> viewModel.repository.children(folder) },
                                     onOpenFolder = { path -> viewModel.openFolder(path) },
+                                )
+
+                                Route.Graph -> GraphScreen(
+                                    loadBatch = { limit, seeds, exclude ->
+                                        viewModel.repository.graphBatch(limit, seeds, exclude)
+                                    },
+                                    onOpenNote = { path -> viewModel.openNote(path) },
+                                    reloadKey = state.info?.lastSyncAt,
                                 )
 
                                 is Route.Search -> SearchScreen(

@@ -16,7 +16,7 @@ package ir.maxv.securevault.core
  * * `delete` — a no-op when the entry is already gone; a conflict when it changed since.
  * * `rename` — a no-op when the source is gone; a conflict when the source changed or the target exists.
  * * `note` — decided like `put` (it is a change to that entry).
- * * `level`/`tag`/`emoji`/`learning` — metadata: always applied, last writer wins.
+ * * `level`/`tag`/`emoji`/`icon`/`learning`/`rel` — metadata: always applied, last writer wins.
  * * an operation carrying `resolution_of` is the user's own answer: always applied.
  */
 object Journal {
@@ -50,7 +50,7 @@ object Journal {
     enum class Decision { APPLY, CONFLICT, NOOP }
 
     /** Kinds applied last-writer-wins, never asked about. */
-    val METADATA_KINDS = setOf("level", "tag", "emoji", "learning")
+    val METADATA_KINDS = setOf("level", "tag", "emoji", "icon", "learning", "rel")
 
     /** Every kind this client understands. */
     val KINDS = METADATA_KINDS + setOf("put", "delete", "rename", "note")

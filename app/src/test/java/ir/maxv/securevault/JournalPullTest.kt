@@ -17,10 +17,19 @@ class JournalPullTest {
     }
 
     @Test
+    fun `a peer we have never applied starts at its first available op`() {
+        // A device restored from another device's index keeps numbering from the inherited counter,
+        // so its first op is the stream's base, not a gap.
+        val plan = JournalPull.plan(listOf(7030, 7031), cursor = 0)
+        assertEquals(listOf(7030, 7031), plan.seqs)
+        assertNull(plan.gap)
+    }
+
+    @Test
     fun `a hole stops the run before it`() {
-        val plan = JournalPull.plan(listOf(3, 4), cursor = 0)
+        val plan = JournalPull.plan(listOf(4, 5), cursor = 2)
         assertEquals(emptyList<Int>(), plan.seqs)
-        assertEquals(1, plan.gap)
+        assertEquals(3, plan.gap)
     }
 
     @Test

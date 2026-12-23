@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import ir.maxv.securevault.core.Credentials
 import ir.maxv.securevault.core.Labels
 import ir.maxv.securevault.core.PersianText
+import ir.maxv.securevault.core.RelationsView
 import ir.maxv.securevault.core.VaultPaths
 import ir.maxv.securevault.data.VaultRow
 import ir.maxv.securevault.core.tr
@@ -264,6 +265,7 @@ fun NoteScreen(
     onDownload: () -> Unit,
     onExport: (android.net.Uri) -> Unit = {},
     onSave: (String, String) -> Unit = { _, _ -> },
+    onOpenRelation: (String) -> Unit = {},
     saving: Boolean = false,
     startEditing: Boolean = false,
 ) {
@@ -343,6 +345,12 @@ fun NoteScreen(
             }
         }
 
+        // The entity's structured fields: an infobox table (relation type | value) above the body,
+        // never text inside the markdown, plus the links other notes make to this one as chips.
+        if (view.relations.hasAny) {
+            item { RelationsCard(view.relations, onOpenRelation) }
+        }
+
         // A credential entry's live fields — the rotating code, and the values worth copying — are
         // read from the note body that is already decrypted here. Nothing extra is fetched, and the
         // card appears for a secret entry exactly like the desktop viewer's, not for prose notes.
@@ -403,7 +411,7 @@ fun NoteScreen(
 
             else -> item {
                 val text = view.text ?: ""
-                if (raw || view.row.isSecret) {
+                if (raw || (view.row.isSecret && !isCredential)) {
                     // a secret body is never previewed as markdown, exactly like the desktop UI
                     SelectionContainer {
                         Surface(
@@ -445,6 +453,72 @@ fun NoteScreen(
         }
 
         item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+private fun RelationsCard(view: RelationsView, onOpen: (String) -> Unit) {
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (view.out.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        tr("نوع رابطه"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.weight(0.4f),
+                    )
+                    Text(
+                        tr("مقدار"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.weight(0.6f),
+                    )
+                }
+                HorizontalDivider()
+                view.out.forEach { row ->
+                    val linkable = row.isLink
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (linkable) Modifier.clickable { onOpen(row.target) } else Modifier)
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Text(
+                            row.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(0.4f),
+                        )
+                        val value = if (row.isLink) {
+                            (row.emoji?.let { "$it " } ?: "") + row.value.ifBlank { VaultPaths.titleOf(row.target) }
+                        } else {
+                            row.value
+                        }
+                        Text(
+                            value,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (linkable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(0.6f),
+                        )
+                    }
+                }
+            }
+            if (view.incoming.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    view.incoming.forEach { row ->
+                        AssistChip(
+                            onClick = { onOpen(row.target) },
+                            label = { Text(VaultPaths.titleOf(row.target) + " → " + row.label) },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

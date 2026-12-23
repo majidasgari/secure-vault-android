@@ -52,6 +52,13 @@ of the same one, and its test fixtures are built with the desktop implementation
   value is unformatted, and the clipboard entry is flagged sensitive so the system's own preview does not show
   the password on screen. A manually pasted backup code (a fixed number) is shown without a countdown, and
   `otpauth://hotp` (which needs a counter and is not stored) is not supported.
+* **Knowledge graph:** the desktop's graph — entity notes as nodes (sized by relation count, coloured
+  per folder, emoji-labelled) and relations as labelled edges. Zooming in opens 20 more nodes per level
+  and fades the older levels; drag pans, pinch zooms, a tap selects a node and lists its neighbours
+  (tapping one centres it), a double tap opens the note. Inside a note the infobox (a «relation type |
+  value» table) and incoming links are shown, and every linked value opens its note on a tap. Relations
+  are plaintext metadata (no note is decrypted for them) and travel in the same multi-device journal
+  (`rel`).
 * **Learning cycle:** the «یادگیری» screen (the school icon in the top bar) lists the notes the
   desktop put into its spaced-repetition cycle: what is due today (and how many days late it is) and
   what is ahead, each with its stage and due date. Tapping a card opens the note itself. A review is

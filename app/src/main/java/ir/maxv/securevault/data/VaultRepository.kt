@@ -6,12 +6,15 @@ import ir.maxv.securevault.core.AppStage
 import ir.maxv.securevault.core.BiometricRecord
 import ir.maxv.securevault.core.DownloadSummary
 import ir.maxv.securevault.core.AppLang
+import ir.maxv.securevault.core.Graph
+import ir.maxv.securevault.core.GraphBatch
 import ir.maxv.securevault.core.KdfUnavailable
 import ir.maxv.securevault.core.Lang
 import ir.maxv.securevault.core.Learning
 import ir.maxv.securevault.core.LearningAction
 import ir.maxv.securevault.core.KeyDerivation
 import ir.maxv.securevault.core.RecentList
+import ir.maxv.securevault.core.RelationsView
 import ir.maxv.securevault.core.S3Config
 import ir.maxv.securevault.core.StageLogic
 import ir.maxv.securevault.core.SyncState
@@ -401,6 +404,15 @@ class VaultRepository(private val context: Context) {
                 val push = engine.push(db)
                 pull to push
             }
+            if (pulled.gap == null || pulled.applied > 0 || pushed.pushed > 0) {
+                val metaEntry = state.entry(VaultPaths.META_DB)
+                if (metaEntry != null) {
+                    state.record(VaultPaths.META_DB, metaEntry.size, metaEntry.etag)
+                } else if (mirror.exists(VaultPaths.META_DB)) {
+                    state.record(VaultPaths.META_DB, mirror.length(VaultPaths.META_DB), null)
+                }
+                mirror.saveState(state)
+            }
             setBusy(null)
             setProgress(null)
             refreshInfo()
@@ -413,7 +425,7 @@ class VaultRepository(private val context: Context) {
             } else ""
             note(
                 "journal sync done: applied=${pulled.applied} pushed=${pushed.pushed} " +
-                    "conflicts=${pulled.conflicts} gap=${pulled.gap} more=${pulled.more}"
+                    "conflicts=${pulled.conflicts} skipped=${pulled.skipped} gap=${pulled.gap} more=${pulled.more}"
             )
             tr("همگام شد — %s تغییر، %s فایل، %s کیلوبایت")
                 .format(pulled.applied, pulled.downloaded, pulled.bytes / 1024) +
@@ -714,6 +726,18 @@ class VaultRepository(private val context: Context) {
     fun tagsOf(row: VaultRow): List<String> = activeSession()?.index?.tagsOf(row.id).orEmpty()
 
     fun row(path: String): VaultRow? = activeSession()?.index?.row(path)
+
+    /** A note's infobox fields and the links pointing at it (metadata, so it reads while locked). */
+    fun relationsOf(path: String): RelationsView =
+        activeSession()?.index?.relationsOf(path) ?: RelationsView(emptyList(), emptyList())
+
+    /** One page of the knowledge graph (the desktop `vault.graph` contract). */
+    fun graphBatch(
+        limit: Int = Graph.BATCH_SIZE,
+        seeds: Collection<String>? = null,
+        exclude: Collection<String>? = null,
+    ): GraphBatch = activeSession()?.index?.graphBatch(limit, seeds, exclude)
+        ?: GraphBatch(emptyList(), emptyList(), 0, 0, false)
 
     /** The learning cycle as the metadata describes it, split into due and ahead. */
     fun learningCards(now: Long = System.currentTimeMillis()): LearningView =

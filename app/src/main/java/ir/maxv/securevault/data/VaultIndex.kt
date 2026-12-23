@@ -2,9 +2,15 @@ package ir.maxv.securevault.data
 
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
+import ir.maxv.securevault.core.Graph
+import ir.maxv.securevault.core.GraphBatch
+import ir.maxv.securevault.core.GraphEdge
+import ir.maxv.securevault.core.GraphNode
 import ir.maxv.securevault.core.Labels
 import ir.maxv.securevault.core.Learning
 import ir.maxv.securevault.core.LearningState
+import ir.maxv.securevault.core.RelationField
+import ir.maxv.securevault.core.RelationsView
 import ir.maxv.securevault.core.VaultPaths
 import ir.maxv.securevault.core.VaultSql
 import java.io.File
@@ -46,6 +52,9 @@ data class LearningView(val due: List<LearningCard>, val ahead: List<LearningCar
     val total: Int get() = due.size + ahead.size
 }
 
+/** One row of `meta.sqlite.relations` (a note's infobox field; a non-empty [target] is also an edge). */
+data class RelationRow(val src: String, val label: String, val target: String, val value: String)
+
 /**
  * The plaintext metadata index (`meta.sqlite`) plus the notes out of the decrypted content
  * store, held in memory.
@@ -61,6 +70,8 @@ class VaultIndex(
     val fileNotes: Map<Long, String>,
     /** `meta.sqlite.learning` by file id; empty on a mirror pushed before the cycle existed. */
     val learning: Map<Long, LearningState> = emptyMap(),
+    /** `meta.sqlite.relations`, keyed by the source note's path; empty on an older mirror. */
+    val relations: List<RelationRow> = emptyList(),
 ) {
 
     private val byPath: Map<String, VaultRow> = rows.associateBy { it.path }
@@ -130,6 +141,80 @@ class VaultIndex(
 
     fun fileCountIn(folder: String): Int = children(folder).count { !it.isDir }
 
+    /**
+     * A note's fields in both directions (the desktop `Index.relations_of`): [RelationsView.out]
+     * keeps every row of this note — a link resolves to its target note, a plain value has no
+     * target — and [RelationsView.incoming] is the links other notes make to this path.
+     */
+    fun relationsOf(path: String): RelationsView {
+        val key = VaultPaths.normalize(path)
+        val out = relations.asSequence()
+            .filter { it.src.equals(key, ignoreCase = true) }
+            .sortedWith(compareBy({ it.label.lowercase() }, { it.target.lowercase() }, { it.value.lowercase() }))
+            .map { row ->
+                val target = row.target.takeIf { it.isNotEmpty() }
+                    ?.let { byPath[it] }?.takeIf { !it.isDir }
+                RelationField(
+                    label = row.label,
+                    value = row.value,
+                    target = target?.path.orEmpty(),
+                    emoji = target?.emoji,
+                )
+            }
+            .toList()
+        val incoming = relations.asSequence()
+            .filter { it.target.isNotEmpty() && it.target.equals(key, ignoreCase = true) }
+            .mapNotNull { row ->
+                val source = byPath[row.src]?.takeIf { !it.isDir } ?: return@mapNotNull null
+                RelationField(row.label, row.value, source.path, source.emoji)
+            }
+            .sortedBy { it.target.lowercase() }
+            .toList()
+        return RelationsView(out, incoming)
+    }
+
+    /** The whole knowledge graph, or the next page of it when [seeds] or [exclude] are given. */
+    fun graphBatch(
+        limit: Int = Graph.BATCH_SIZE,
+        seeds: Collection<String>? = null,
+        exclude: Collection<String>? = null,
+    ): GraphBatch {
+        val data = graphData
+        return Graph.batch(data.first, data.second, limit, seeds, exclude)
+    }
+
+    /**
+     * Every live edge and the notes on its two ends (desktop `Index.graph`): a row whose target is
+     * empty is a text field, and a row naming a note the vault no longer has is dead, so neither
+     * becomes an edge. Built once per index and cached.
+     */
+    private val graphData: Pair<List<GraphNode>, List<GraphEdge>> by lazy {
+        val edges = ArrayList<GraphEdge>()
+        val emojis = HashMap<String, String?>()
+        val degrees = HashMap<String, Int>()
+        for (row in relations) {
+            if (row.target.isEmpty()) continue
+            val source = byPath[row.src]?.takeIf { !it.isDir } ?: continue
+            val target = byPath[row.target]?.takeIf { !it.isDir } ?: continue
+            edges.add(GraphEdge(source.path, target.path, row.label))
+            for (node in listOf(source, target)) {
+                degrees[node.path] = (degrees[node.path] ?: 0) + 1
+                emojis.putIfAbsent(node.path, node.emoji)
+            }
+        }
+        val nodes = emojis.map { (path, emoji) ->
+            val folder = VaultPaths.parentOf(path)
+            GraphNode(
+                path = path,
+                name = VaultPaths.titleOf(path),
+                emoji = emoji,
+                type = if (folder.isEmpty()) "" else VaultPaths.nameOf(folder),
+                degree = degrees[path] ?: 0,
+            )
+        }
+        nodes to edges
+    }
+
     /** Every note-like file that can be read as text (search corpus / prefetch candidates). */
     fun textFiles(maxBytes: Long? = null): List<VaultRow> = rows.filter { row ->
         !row.isDir && row.sensitivity == "normal" && row.blobId != null &&
@@ -190,7 +275,26 @@ class VaultIndex(
             } catch (e: Exception) {
                 // The mirror was pushed before the learning cycle existed: nothing is scheduled.
             }
-            return VaultIndex(rows, tags, emptyMap(), emptyMap(), learning)
+            val relations = ArrayList<RelationRow>()
+            try {
+                val paths = rows.associate { it.id to it.path }
+                db.rawQuery("SELECT src_id, label, target, value FROM relations", null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val src = paths[cursor.getLong(0)] ?: continue
+                        relations.add(
+                            RelationRow(
+                                src = src,
+                                label = cursor.getString(1) ?: "",
+                                target = cursor.getString(2) ?: "",
+                                value = cursor.getString(3) ?: "",
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                // An older mirror has no relations table: the knowledge graph is empty.
+            }
+            return VaultIndex(rows, tags, emptyMap(), emptyMap(), learning, relations)
         }
 
         /** Notes live in the decrypted content store (`secure.store`). */

@@ -13,6 +13,7 @@ import ir.maxv.securevault.data.VaultRow
 import ir.maxv.securevault.data.VaultSession
 import ir.maxv.securevault.core.AppStage
 import ir.maxv.securevault.core.LearningAction
+import ir.maxv.securevault.core.RelationsView
 import ir.maxv.securevault.core.VaultPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,8 @@ sealed class Route {
     ) : Route()
     data object Recent : Route()
     data object Folders : Route()
+    /** The knowledge graph: entity notes and their labelled edges. */
+    data object Graph : Route()
     /** [focus] is the card the learning reminder named, so the screen can land on it. */
     data class Learning(val focus: String? = null) : Route()
 }
@@ -148,6 +151,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val tags: List<String>,
         val locked: Boolean,
         val error: String?,
+        /** The note's infobox fields and the links pointing at it (metadata, shown even when locked). */
+        val relations: RelationsView = RelationsView(emptyList(), emptyList()),
     )
 
     init {
@@ -333,6 +338,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _routes.value = Route.Folders
     }
 
+    fun openGraph() {
+        _routes.value = Route.Graph
+    }
+
     fun openLearning(focus: String? = null) {
         _routes.value = Route.Learning(focus)
     }
@@ -515,6 +524,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             is Route.Search -> Route.Folder("")
             Route.Recent -> Route.Folder("")
             Route.Folders -> Route.Folder("")
+            Route.Graph -> Route.Folder("")
             is Route.Learning -> Route.Folder("")
             is Route.Folder -> if (current.path.isEmpty()) Route.Recent else Route.Folder(
                 ir.maxv.securevault.core.VaultPaths.parentOf(current.path)
@@ -533,13 +543,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             target = repository.repairRow(target.path) ?: target
         }
         if (!reveal && target.isSecret) {
-            _note.value = NoteView(target, null, null, emptyList(), locked = true, error = null)
+            _note.value = NoteView(
+                target, null, null, emptyList(), locked = true, error = null,
+                relations = repository.relationsOf(target.path),
+            )
             return@launch
         }
         if (!repository.isDownloaded(target)) {
             val ok = repository.downloadRow(target)
             if (!ok) {
-                _note.value = NoteView(target, null, null, emptyList(), locked = false, error = tr("دریافت فایل ناموفق بود."))
+                _note.value = NoteView(
+                    target, null, null, emptyList(), locked = false, error = tr("دریافت فایل ناموفق بود."),
+                    relations = repository.relationsOf(target.path),
+                )
                 return@launch
             }
         }
@@ -552,9 +568,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 tags = content.tags,
                 locked = false,
                 error = null,
+                relations = repository.relationsOf(content.row.path),
             )
         } catch (e: Exception) {
-            _note.value = NoteView(target, null, null, emptyList(), locked = false, error = e.message ?: tr("خطای ناشناخته"))
+            _note.value = NoteView(
+                target, null, null, emptyList(), locked = false, error = e.message ?: tr("خطای ناشناخته"),
+                relations = repository.relationsOf(target.path),
+            )
         }
     }
 

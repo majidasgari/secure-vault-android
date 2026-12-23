@@ -74,6 +74,22 @@ object JournalStore {
         )
         addColumn(db, "files", "rev", "INTEGER NOT NULL DEFAULT 0")
         addColumn(db, "files", "last_writer", "TEXT")
+        addColumn(db, "files", "icon", "TEXT")
+        // The desktop's relations DDL (src/vault/core/index.py): a snapshot pushed before the
+        // knowledge graph existed has no such table, and a `rel` op still has to land somewhere.
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS relations(
+              id INTEGER PRIMARY KEY,
+              src_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+              label TEXT NOT NULL,
+              target TEXT NOT NULL COLLATE NOCASE DEFAULT '',
+              value TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_relations_edge ON relations(src_id, label, target, value)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target)")
     }
 
     private fun addColumn(db: SQLiteDatabase, table: String, column: String, type: String) {

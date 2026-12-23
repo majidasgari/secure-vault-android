@@ -127,6 +127,8 @@ object JournalDb {
                 if (from.isNotEmpty()) movePath(db, from, path)
             }
             "learning" -> writeLearning(db, path, op.optJSONObject("payload"))
+            "rel" -> writeRelations(db, path, op.optJSONObject("payload"))
+            "icon" -> writeIcon(db, path, op.optJSONObject("payload"))
         }
         index.row(path)?.let { row -> writeRow(db, row, client, writeTagsWanted = kind == "tag") }
     }
@@ -199,9 +201,22 @@ object JournalDb {
             "UPDATE files SET logical_path=? WHERE id=?",
             arrayOf(to, id),
         )
+        // An edge target is a path, so a move has to travel through the relations too — the same
+        // two statements as the desktop's `Index.move` (a dead target is an edge nobody sees).
+        if (hasTable(db, "relations")) {
+            db.execSQL(
+                "UPDATE OR REPLACE relations SET target=? WHERE target=? COLLATE NOCASE",
+                arrayOf(to, from),
+            )
+            db.execSQL(
+                "UPDATE OR REPLACE relations SET target=?||substr(target,?) " +
+                    "WHERE substr(target,1,?)=? COLLATE NOCASE",
+                arrayOf<Any>(to, from.length + 1, from.length + 1, "$from/"),
+            )
+        }
     }
 
-    /** Remove a row (and a folder's children), keeping the tags/learning rows consistent. */
+    /** Remove a row (and a folder's children), keeping the tags/learning/relations rows consistent. */
     private fun deletePath(db: SQLiteDatabase, path: String) {
         if (path.isEmpty()) return
         val ids = ArrayList<Long>()
@@ -216,10 +231,50 @@ object JournalDb {
             if (hasTable(db, "learning")) {
                 db.execSQL("DELETE FROM learning WHERE file_id=?", arrayOf(id))
             }
+            if (hasTable(db, "relations")) {
+                db.execSQL("DELETE FROM relations WHERE src_id=?", arrayOf(id))
+            }
+        }
+        if (hasTable(db, "relations")) {
+            // Edges *into* a deleted path dangle forever otherwise (desktop `Index.delete_file`).
+            db.execSQL(
+                "DELETE FROM relations WHERE target=? COLLATE NOCASE OR target LIKE ? ESCAPE '\\'",
+                arrayOf(path, path.replace("\\", "\\\\").replace("%", "\\%") + "/%"),
+            )
         }
         db.execSQL(
             "DELETE FROM files WHERE logical_path=? COLLATE NOCASE OR logical_path LIKE ? ESCAPE '\\'",
             arrayOf(path, path.replace("\\", "\\\\").replace("%", "\\%") + "/%"),
+        )
+    }
+
+    /** Replace a note's outgoing fields from a `rel` op's payload (desktop `Index.set_relations`). */
+    private fun writeRelations(db: SQLiteDatabase, path: String, payload: JSONObject?) {
+        if (payload == null || !hasTable(db, "relations")) return
+        val id = fileId(db, path)
+        if (id < 0) return
+        db.execSQL("DELETE FROM relations WHERE src_id=?", arrayOf(id))
+        val rows = payload.optJSONArray("relations") ?: return
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val label = row.optString("label").trim()
+            val target = row.optString("target").trim()
+            val value = row.optString("value").trim()
+            if (label.isEmpty() || (target.isEmpty() && value.isEmpty())) continue
+            db.execSQL(
+                "INSERT OR IGNORE INTO relations(src_id, label, target, value) VALUES(?,?,?,?)",
+                arrayOf(id, label, target, value),
+            )
+        }
+    }
+
+    /** Store or clear a file's custom icon from an `icon` op's payload (desktop `Index.set_icon`). */
+    private fun writeIcon(db: SQLiteDatabase, path: String, payload: JSONObject?) {
+        if (payload == null || !columns(db, "files").contains("icon")) return
+        val icon = if (payload.isNull("icon")) null else payload.optString("icon").takeIf { it.isNotEmpty() }
+        db.execSQL(
+            "UPDATE files SET icon=? WHERE logical_path=? COLLATE NOCASE",
+            arrayOf<Any?>(icon, path),
         )
     }
 

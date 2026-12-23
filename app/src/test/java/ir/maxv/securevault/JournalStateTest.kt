@@ -30,8 +30,8 @@ class JournalStateTest {
             val value = payload.get(key)
             map[key] = when {
                 value == JSONObject.NULL -> null
-                // A payload list (tags) arrives as a JSONArray; the transport hands the model a List.
-                value is JSONArray -> (0 until value.length()).map { value.getString(it) }
+                // A payload list (tags, relations) arrives as a JSONArray; the transport hands the model a List.
+                value is JSONArray -> (0 until value.length()).map { value.get(it) }
                 else -> value
             }
         }

@@ -278,4 +278,12 @@ internal val EN_TEXT: Map<String, String> = mapOf(
     "یادداشت‌ها" to "Notes",
     "یادگیری" to "Learning",
     "یادگیری گنجینه" to "Vault learning",
+    "گراف دانش" to "Knowledge graph",
+    "نوع رابطه" to "Relation type",
+    "مقدار" to "Value",
+    "بازنشانی نما" to "Reset view",
+    "باز کردن یادداشت" to "Open note",
+    "هنوز رابطه‌ای در والت نیست." to "There are no relations in the vault yet.",
+    "%s گره · %s یال" to "%s nodes · %s edges",
+    "%s از %s گره · %s یال" to "%s of %s nodes · %s edges",
 )

@@ -79,6 +79,8 @@ class JournalTest {
 
     @Test
     fun `metadata kinds never ask and unknown kinds never apply`() {
+        assertTrue("icon" in Journal.METADATA_KINDS)
+        assertTrue("rel" in Journal.METADATA_KINDS)
         val state = Journal.State(currentRev = 9)
         for (kind in Journal.METADATA_KINDS) {
             val op = Journal.Op("x-$kind", "desktop", 1, kind, "a.md", baseRev = 0, rev = 1)

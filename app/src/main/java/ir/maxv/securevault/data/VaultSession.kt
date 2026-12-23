@@ -111,7 +111,7 @@ class VaultSession(
 
         val base = VaultIndex.load(metaDb!!)
         val (folderNotes, fileNotes) = VaultIndex.loadNotes(storeDb!!)
-        index = VaultIndex(base.rows, base.tags, folderNotes, fileNotes, base.learning)
+        index = VaultIndex(base.rows, base.tags, folderNotes, fileNotes, base.learning, base.relations)
         return index
     }
 

@@ -10,6 +10,7 @@ import ir.maxv.securevault.core.VaultPaths
 import ir.maxv.securevault.core.tr
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.max
 
 /** What one pull applied, and why it stopped when it did. */
@@ -18,10 +19,12 @@ data class JournalPullStats(
     val conflicts: Int = 0,
     val downloaded: Int = 0,
     val bytes: Long = 0L,
-    /** `client#seq` of the first hole (an op or its blob is not in the bucket yet). */
+    /** `client#seq` of the first hole (an op is not in the bucket yet). */
     val gap: String? = null,
     /** True when more operations are waiting for the next run. */
     val more: Boolean = false,
+    /** `put` ops stepped over because their blob is gone from the bucket for good. */
+    val skipped: Int = 0,
 )
 
 /** What one push published. */
@@ -115,9 +118,11 @@ class JournalSync(
     /**
      * Apply every operation this device has not seen yet.
      *
-     * Stops at the first hole per client — an op whose `seq` is missing or whose blob is not in the
-     * bucket — because applying past it would put this device in a state no peer agrees with. The
-     * work is idempotent, so the next sync simply continues at the cursor.
+     * Stops at the first hole per client — an op whose `seq` is missing from the bucket — because
+     * applying past it would put this device in a state no peer agrees with. A `put` whose blob is
+     * gone for good is different: it can never be applied, and stopping there would freeze every
+     * later op of that stream, so it is stepped over (the desktop `sync_ops.pull` does the same).
+     * The work is idempotent, so the next sync simply continues at the cursor.
      */
     fun pull(
         db: SQLiteDatabase,
@@ -131,6 +136,7 @@ class JournalSync(
         var bytes = 0L
         var gap: String? = null
         var more = false
+        var skipped = 0
         val index = JournalDb.load(db)
         // Plan first: the denominator of the progress must be the work left, not every operation in
         // the bucket (the first run after adopting a snapshot has nothing to do and must not look
@@ -150,13 +156,9 @@ class JournalSync(
             for (seq in plan.seqs) {
                 val index_ = "$opsRoot$peer/" + "%06d".format(seq) + ".json"
                 // Fetch first, then write: the transaction below must never wait on the network
-                // (a blocked writer would freeze the app that owns this database).
-                val body = try {
-                    client.get(index_)
-                } catch (e: Exception) {
-                    note("journal: GET $index_ failed: ${e.message}")
-                    null
-                }
+                // (a blocked writer would freeze the app that owns this database). A transport
+                // failure is retried and then thrown: only a missing object (404) is a real gap.
+                val body = getWithRetry(client, index_)
                 if (body == null) {
                     gap = "$peer#$seq"
                     break
@@ -175,6 +177,7 @@ class JournalSync(
                 }
                 val op = opOf(json)
                 if (op == null) {
+                    note("journal: malformed op at $peer#$seq")
                     gap = "$peer#$seq"
                     break
                 }
@@ -182,8 +185,14 @@ class JournalSync(
                 if (op.kind == "put" && blobId != null) {
                     val fetched = ensureBlob(blobId, client)
                     if (fetched == null) {
-                        gap = "$peer#$seq (blob)"
-                        break
+                        // The op object is published, so its blob was there when it went out; one
+                        // that is gone now can never be applied, and stopping here would freeze
+                        // every later op of this stream for good (desktop `sync_ops.pull` steps
+                        // over it the same way: no ledger row, the cursor advances with the next op).
+                        note("journal: $peer#$seq skipped, blob $blobId gone")
+                        skipped++
+                        onProgress?.invoke(applied + conflicts + skipped, total)
+                        continue
                     }
                     if (fetched > 0) {
                         downloaded++
@@ -211,11 +220,10 @@ class JournalSync(
                 }
                 onProgress?.invoke(applied + conflicts, total)
             }
-            if (gap != null) break
             if (plan.more) more = true
         }
-        note("journal pull: applied=$applied conflicts=$conflicts gap=$gap more=$more")
-        return JournalPullStats(applied, conflicts, downloaded, bytes, gap, more)
+        note("journal pull: applied=$applied conflicts=$conflicts skipped=$skipped gap=$gap more=$more")
+        return JournalPullStats(applied, conflicts, downloaded, bytes, gap, more, skipped)
     }
 
     /** Publish this device's queued operations (content first, then the op, then the ledger). */
@@ -323,18 +331,44 @@ class JournalSync(
     /**
      * Make sure one blob is on this device (it is immutable and content-addressed).
      *
-     * Returns the bytes fetched (0 when it was already here), or `null` when the object is missing
-     * from the bucket — the op must then wait, not apply against a file it cannot read.
+     * Returns the bytes fetched (0 when it was already here), or `null` when the bucket really has
+     * no such object (404). A transport failure throws instead, so a dropped connection is never
+     * mistaken for content that is gone for good (desktop `_ensure_blob` does the same).
      */
     private fun ensureBlob(blobId: String, client: S3Client): Long? {
         val relative = VaultPaths.blobPath(blobId)
         if (mirror.exists(relative)) return 0L
-        return try {
-            client.download(prefix + relative, mirror.resolve(relative))
-        } catch (e: Exception) {
-            note("journal: blob $blobId failed: ${e.message}")
-            null
+        return downloadWithRetry(client, prefix + relative, mirror.resolve(relative))
+    }
+
+    /** GET one object, retrying transport failures — a phone loses its network for a second often. */
+    private fun getWithRetry(client: S3Client, key: String): ByteArray? {
+        var failure: Exception? = null
+        for (attempt in 1..ATTEMPTS) {
+            try {
+                return client.get(key)
+            } catch (e: Exception) {
+                failure = e
+                note("journal: GET $key failed (try $attempt): ${e.message}")
+                if (attempt < ATTEMPTS) Thread.sleep(700L * attempt)
+            }
         }
+        throw failure ?: IllegalStateException("GET $key failed")
+    }
+
+    /** Stream one blob with the same retry rule as [getWithRetry]. */
+    private fun downloadWithRetry(client: S3Client, key: String, target: File): Long? {
+        var failure: Exception? = null
+        for (attempt in 1..ATTEMPTS) {
+            try {
+                return client.download(key, target)
+            } catch (e: Exception) {
+                failure = e
+                note("journal: GET $key failed (try $attempt): ${e.message}")
+                if (attempt < ATTEMPTS) Thread.sleep(700L * attempt)
+            }
+        }
+        throw failure ?: IllegalStateException("GET $key failed")
     }
 
     private fun uploadBlob(blobId: String, client: S3Client): Boolean {
@@ -352,9 +386,11 @@ class JournalSync(
     private fun opOf(json: JSONObject): Journal.Op? {
         val opId = json.optString("op_id")
         val owner = json.optString("client")
-        if (opId.isEmpty() || owner.isEmpty()) return null
         val kind = json.optString("kind")
-        if (kind !in Journal.KINDS) return null
+        if (opId.isEmpty() || owner.isEmpty() || kind.isEmpty()) return null
+        if (kind !in Journal.KINDS) {
+            note("journal: unknown op kind '$kind' at $owner#${json.optInt("seq", 0)}, stepping over")
+        }
         return Journal.Op(
             opId = opId,
             client = owner,
@@ -379,5 +415,9 @@ class JournalSync(
             }
         }
         return out
+    }
+
+    private companion object {
+        const val ATTEMPTS = 3
     }
 }

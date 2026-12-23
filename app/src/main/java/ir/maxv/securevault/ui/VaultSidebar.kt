@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -55,6 +56,7 @@ fun VaultSidebar(
     settings: LocalSettings,
     onRecents: () -> Unit,
     onFolders: () -> Unit,
+    onGraph: () -> Unit,
     onLearning: () -> Unit,
     onSearch: () -> Unit,
     onSettings: () -> Unit,
@@ -80,6 +82,7 @@ fun VaultSidebar(
             SidebarAction(tr("جست‌وجو"), Icons.Filled.Search, onSearch)
             SidebarAction(tr("اخیراً باز شده"), Icons.Filled.History, onRecents)
             SidebarAction(tr("پوشه‌ها"), Icons.Filled.Folder, onFolders)
+            SidebarAction(tr("گراف دانش"), Icons.Filled.Hub, onGraph)
             SidebarAction(tr("یادگیری"), Icons.Filled.School, onLearning)
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             SidebarAction(tr("تنظیمات"), Icons.Filled.Settings, onSettings)

@@ -30,7 +30,10 @@ object JournalPull {
     fun plan(available: Collection<Int>, cursor: Int, limit: Int = Int.MAX_VALUE): Plan {
         val ahead = available.asSequence().filter { it > cursor }.distinct().sorted().toList()
         val out = ArrayList<Int>()
-        var expected = cursor + 1
+        // A device restored from another device's index keeps numbering from the inherited counter,
+        // so its first published op can be far past 1. For a peer we have never applied anything
+        // from, the first available op is the stream's base, not a gap (same as `sync_ops.pull`).
+        var expected = if (cursor > 0) cursor + 1 else (ahead.firstOrNull() ?: return Plan(out, null, more = false))
         for (seq in ahead) {
             if (seq != expected) {
                 // A hole: everything after it must wait, or this device applies 43 before 42.
