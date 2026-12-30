@@ -743,6 +743,9 @@ class VaultRepository(private val context: Context) {
     fun learningCards(now: Long = System.currentTimeMillis()): LearningView =
         activeSession()?.index?.learningCards(now) ?: LearningView(emptyList(), emptyList())
 
+    /** Bookmarks and browsing history from the decrypted content store (empty while locked). */
+    fun browserData(): BrowserData = session?.browserData() ?: BrowserData(emptyList(), emptyList())
+
     /**
      * Apply one review action and report it in one line; `null` when the vault is locked.
      *

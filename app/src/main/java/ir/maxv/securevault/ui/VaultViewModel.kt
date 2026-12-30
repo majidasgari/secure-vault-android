@@ -41,6 +41,8 @@ sealed class Route {
     data object Folders : Route()
     /** The knowledge graph: entity notes and their labelled edges. */
     data object Graph : Route()
+    /** Bookmarks and browsing history synced into the vault. */
+    data object Browser : Route()
     /** [focus] is the card the learning reminder named, so the screen can land on it. */
     data class Learning(val focus: String? = null) : Route()
 }
@@ -77,6 +79,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     /** Bumped after every learning action: the learning screen re-reads the schedule on it. */
     private val _learningRev = MutableStateFlow(0)
     val learningRev: StateFlow<Int> = _learningRev.asStateFlow()
+
+    /** Bumped after sync, unlock and learning actions: the browser screen re-reads its tables. */
+    private val _browserRev = MutableStateFlow(0)
+    val browserRev: StateFlow<Int> = _browserRev.asStateFlow()
 
     /** A pending fingerprint prompt the UI must run (the prompt needs an Activity). */
     private val _biometricRequest = MutableStateFlow<BiometricRequest?>(null)
@@ -182,6 +188,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _message.value = result
         refreshOpenNote()
         refreshRecents()
+        _browserRev.value += 1
     }
 
     /**
@@ -219,6 +226,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private fun afterUnlock() {
         _search.value = null
         refreshRecents()
+        _browserRev.value += 1
         val learning = _pendingLearning.value
         val note = _pendingNote.value
         val search = _pendingSearch.value
@@ -340,6 +348,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openGraph() {
         _routes.value = Route.Graph
+    }
+
+    /** The browser section: bookmarks and history from the vault's content store. */
+    fun openBrowser() {
+        _routes.value = Route.Browser
     }
 
     fun openLearning(focus: String? = null) {
@@ -468,6 +481,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
         _message.value = message ?: tr("ذخیره نشد — والت قفل است.")
         _learningRev.value += 1
+        _browserRev.value += 1
     }
 
     /** Whether a save is in flight (the editor disables its button). */
@@ -525,6 +539,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             Route.Recent -> Route.Folder("")
             Route.Folders -> Route.Folder("")
             Route.Graph -> Route.Folder("")
+            Route.Browser -> Route.Folder("")
             is Route.Learning -> Route.Folder("")
             is Route.Folder -> if (current.path.isEmpty()) Route.Recent else Route.Folder(
                 ir.maxv.securevault.core.VaultPaths.parentOf(current.path)

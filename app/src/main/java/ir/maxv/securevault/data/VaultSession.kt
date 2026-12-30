@@ -84,6 +84,9 @@ class VaultSession(
     private val imageCache = LinkedHashMap<Long, ByteArray>()
     private var imageCacheBytes = 0L
 
+    /** Bookmarks and history, read from the content store once and kept while the session lives. */
+    private var browserCache: BrowserData? = null
+
     val vaultId: String get() = meta.vaultId
 
     /**
@@ -94,6 +97,7 @@ class VaultSession(
 
     /** Decrypt the content store and load the metadata index. */
     fun open(): VaultIndex {
+        browserCache = null
         val metaSource = mirror.resolve(VaultPaths.META_DB)
         val storeSource = mirror.resolve(VaultPaths.STORE_FILE)
         require(metaSource.isFile) { "meta.sqlite is missing" }
@@ -113,6 +117,18 @@ class VaultSession(
         val (folderNotes, fileNotes) = VaultIndex.loadNotes(storeDb!!)
         index = VaultIndex(base.rows, base.tags, folderNotes, fileNotes, base.learning, base.relations)
         return index
+    }
+
+    /**
+     * The browser section: bookmarks and history out of the decrypted content store.
+     *
+     * Read on first use and held for the life of this session; [reload] and [close] drop it so a
+     * sync while unlocked cannot leave the screen showing what the previous snapshot held.
+     */
+    fun browserData(): BrowserData {
+        browserCache?.let { return it }
+        val db = storeDb ?: return BrowserData(emptyList(), emptyList())
+        return loadBrowser(db).also { browserCache = it }
     }
 
     /** Decrypt one file's content straight from the mirror. */
@@ -725,6 +741,7 @@ class VaultSession(
         decryptedStore?.delete()
         bodyCache.clear()
         cacheBytes = 0
+        browserCache = null
         open()
     }
 
@@ -748,6 +765,7 @@ class VaultSession(
         imageCache.clear()
         cacheBytes = 0
         imageCacheBytes = 0
+        browserCache = null
         for (i in masterKey.indices) masterKey[i] = 0
         masterKey = ByteArray(0)
     }

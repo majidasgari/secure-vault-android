@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -58,6 +59,7 @@ fun VaultSidebar(
     onFolders: () -> Unit,
     onGraph: () -> Unit,
     onLearning: () -> Unit,
+    onBrowser: () -> Unit,
     onSearch: () -> Unit,
     onSettings: () -> Unit,
     onLock: () -> Unit,
@@ -84,6 +86,7 @@ fun VaultSidebar(
             SidebarAction(tr("پوشه‌ها"), Icons.Filled.Folder, onFolders)
             SidebarAction(tr("گراف دانش"), Icons.Filled.Hub, onGraph)
             SidebarAction(tr("یادگیری"), Icons.Filled.School, onLearning)
+            SidebarAction(tr("مرورگر"), Icons.Filled.Public, onBrowser)
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             SidebarAction(tr("تنظیمات"), Icons.Filled.Settings, onSettings)
             SidebarAction(tr("قفل کردن"), Icons.Filled.Lock, onLock)

@@ -1,5 +1,6 @@
 package ir.maxv.securevault.data
 
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import ir.maxv.securevault.core.Graph
@@ -35,6 +36,44 @@ data class VaultRow(
 
     /** What the lists show: the emoji label in front of the name, when the vault has one. */
     val label: String get() = Labels.withEmoji(title, emoji)
+}
+
+/**
+ * Read the browser bookmarks and history from the decrypted content store.
+ *
+ * A broken or older store must not take the whole screen down with it, so any SQLite failure is
+ * reported as one short warning and answered with empty lists. A store that simply lacks the two
+ * tables (an older snapshot) is already handled by the reader itself.
+ */
+fun loadBrowser(db: SQLiteDatabase): BrowserData = try {
+    loadBrowser(AndroidBrowserSource(db))
+} catch (e: Exception) {
+    Log.w("SecureVault", "browser: store read failed (${e.javaClass.simpleName})")
+    BrowserData(emptyList(), emptyList())
+}
+
+/** The Android side of [BrowserSqlSource]: one raw query, rows keyed by their column names. */
+private class AndroidBrowserSource(private val db: SQLiteDatabase) : BrowserSqlSource {
+    override fun query(sql: String, args: Array<String>?): List<Map<String, Any?>> {
+        val rows = ArrayList<Map<String, Any?>>()
+        db.rawQuery(sql, args).use { cursor ->
+            val names = cursor.columnNames
+            while (cursor.moveToNext()) {
+                val row = HashMap<String, Any?>(names.size)
+                for (index in names.indices) {
+                    row[names[index]] = when (cursor.getType(index)) {
+                        Cursor.FIELD_TYPE_NULL -> null
+                        Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index)
+                        Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(index)
+                        Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(index)
+                        else -> cursor.getString(index)
+                    }
+                }
+                rows.add(row)
+            }
+        }
+        return rows
+    }
 }
 
 /** A folder's or file's note (stored inside the encrypted `secure.store`). */

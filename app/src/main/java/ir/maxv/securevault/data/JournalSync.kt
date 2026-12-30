@@ -5,6 +5,7 @@ import ir.maxv.securevault.core.Journal
 import ir.maxv.securevault.core.JournalPull
 import ir.maxv.securevault.core.S3Client
 import ir.maxv.securevault.core.S3Config
+import ir.maxv.securevault.core.S3Object
 import ir.maxv.securevault.core.SyncState
 import ir.maxv.securevault.core.VaultPaths
 import ir.maxv.securevault.core.tr
@@ -75,13 +76,18 @@ class JournalSync(
         return out.mapValues { it.value.sorted() }
     }
 
-    /** True when the bucket's `meta.sqlite` is not the copy this device last adopted. */
+    /**
+     * True when any of the reader snapshot files (`meta.sqlite`, `secure.store`,
+     * `.vault-meta.json`) in the bucket is not the copy this device last adopted.
+     *
+     * The desktop can add bookmarks or browsing history to `secure.store` without touching
+     * `meta.sqlite`, so comparing only the metadata database would silently skip that snapshot.
+     * One listing answers for all three files; a file present in the bucket with no local state
+     * (or a different etag) makes the whole snapshot newer.
+     */
     fun snapshotIsNewer(state: SyncState, client: S3Client = s3()): Boolean {
-        val remote = client.list(prefix).firstOrNull { it.key == prefix + VaultPaths.META_DB }
-            ?: return false
-        val known = state.entry(VaultPaths.META_DB) ?: return true
-        val etag = remote.etag
-        return !etag.isNullOrEmpty() && etag != known.etag
+        val remote = client.list(prefix).associateBy { it.key.removePrefix(prefix) }
+        return snapshotIsNewer(remote, state)
     }
 
     /**
@@ -420,4 +426,22 @@ class JournalSync(
     private companion object {
         const val ATTEMPTS = 3
     }
+}
+
+/**
+ * The pure half of [JournalSync.snapshotIsNewer]: [remote] holds the bucket listing keyed by the
+ * vault-relative name (`meta.sqlite`, `secure.store`, …), so a JVM test can answer the question
+ * without an S3 connection.
+ *
+ * Every reader-snapshot file the bucket actually has is compared: a different etag, or a file
+ * with no recorded local state, makes the snapshot newer. When none of them is in the listing,
+ * there is nothing to adopt and the answer is false.
+ */
+internal fun snapshotIsNewer(remote: Map<String, S3Object?>, state: SyncState): Boolean {
+    for (relative in VaultPaths.METADATA_FILES) {
+        val objectInBucket = remote[relative] ?: continue
+        val known = state.entry(relative) ?: return true
+        if (objectInBucket.etag != known.etag) return true
+    }
+    return false
 }

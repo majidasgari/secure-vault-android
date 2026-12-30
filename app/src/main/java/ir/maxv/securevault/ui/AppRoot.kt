@@ -1,5 +1,11 @@
 package ir.maxv.securevault.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -82,12 +88,14 @@ fun AppRoot(viewModel: VaultViewModel) {
     val autofillOptions by viewModel.autofillOptions.collectAsState()
     val recents by viewModel.recents.collectAsState()
     val learningRev by viewModel.learningRev.collectAsState()
+    val browserRev by viewModel.browserRev.collectAsState()
 
     var showSettings by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
     val biometricRequest by viewModel.biometricRequest.collectAsState()
-    val activity = LocalContext.current as? FragmentActivity
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
 
     // The prompt needs an Activity, so the ViewModel hands the cipher here and the UI runs it.
     LaunchedEffect(biometricRequest) {
@@ -147,6 +155,10 @@ fun AppRoot(viewModel: VaultViewModel) {
                             },
                             onLearning = {
                                 viewModel.openLearning()
+                                drawerScope.launch { drawer.close() }
+                            },
+                            onBrowser = {
+                                viewModel.openBrowser()
                                 drawerScope.launch { drawer.close() }
                             },
                             onSettings = {
@@ -212,6 +224,7 @@ fun AppRoot(viewModel: VaultViewModel) {
                                         Route.Recent -> tr("اخیراً باز شده")
                                         Route.Folders -> tr("پوشه‌ها")
                                         Route.Graph -> tr("گراف دانش")
+                                        Route.Browser -> tr("مرورگر")
                                         is Route.Learning -> tr("یادگیری")
                                     },
                                     maxLines = 1,
@@ -375,6 +388,31 @@ fun AppRoot(viewModel: VaultViewModel) {
                                     },
                                     onOpenNote = { path -> viewModel.openNote(path) },
                                     reloadKey = state.info?.lastSyncAt,
+                                )
+
+                                Route.Browser -> BrowserScreen(
+                                    view = remember(state.info?.lastSyncAt, browserRev) {
+                                        viewModel.repository.browserData()
+                                    },
+                                    onOpenUrl = { url ->
+                                        try {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        } catch (e: ActivityNotFoundException) {
+                                            drawerScope.launch {
+                                                snackbar.showSnackbar(
+                                                    tr("مرورگری برای باز کردن این لینک نیست."),
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onCopyUrl = { url ->
+                                        val clipboard =
+                                            context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(ClipData.newPlainText(tr("لینک"), url))
+                                        drawerScope.launch {
+                                            snackbar.showSnackbar(tr("لینک رونوشت شد."))
+                                        }
+                                    },
                                 )
 
                                 is Route.Search -> SearchScreen(

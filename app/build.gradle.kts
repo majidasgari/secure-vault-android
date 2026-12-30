@@ -22,8 +22,8 @@ android {
         applicationId = "ir.maxv.securevault"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "1.9.11"
+        versionCode = 39
+        versionName = "1.9.12"
         resourceConfigurations += listOf("fa", "en")
     }
 
@@ -100,4 +100,6 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
+    // real SQLite on the JVM for the browser-table reader (android.database.sqlite is a stub here)
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
 }
